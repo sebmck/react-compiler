@@ -166,13 +166,15 @@ fn element<'a>(
         let key = oxc::Expression::new_identifier(SPAN, KEY, ast);
         attributes.push(attribute_with_expression(ast, "key", key));
     }
-    let children = ArenaVec::from_iter_in(
-        template.children.iter().flatten().map(|item| match item {
+    let mut children = ArenaVec::new_in(ast);
+    for item in template.children.iter().flatten() {
+        // Two texts in a row would be parsed as one, but React creates a node for each.
+        let is_after_text = matches!(children.last(), Some(oxc::JSXChild::Text(_)));
+        children.push(match item {
             TemplateChild::Element(item) => oxc::JSXChild::Element(element(ast, item, false)),
-            TemplateChild::Value(value) => child(ast, *value),
-        }),
-        ast,
-    );
+            TemplateChild::Value(value) => child(ast, *value, is_after_text),
+        });
+    }
     let tag = || oxc::JSXElementName::new_identifier(SPAN, template.tag, ast);
     let closing =
         template.children.is_some().then(|| oxc::JSXClosingElement::boxed(SPAN, tag(), ast));
@@ -224,8 +226,13 @@ fn attribute_item<'a>(
     oxc::JSXAttributeItem::new_attribute(SPAN, name, Some(value), ast)
 }
 
-fn child<'a>(ast: &AstBuilder<'a>, value: TemplateValue<'a>) -> oxc::JSXChild<'a> {
-    if let TemplateValue::Static(PrimitiveValue::String(text)) = value
+fn child<'a>(
+    ast: &AstBuilder<'a>,
+    value: TemplateValue<'a>,
+    is_after_text: bool,
+) -> oxc::JSXChild<'a> {
+    if !is_after_text
+        && let TemplateValue::Static(PrimitiveValue::String(text)) = value
         && let Some(text) = text.as_str()
         && !text.is_empty()
         && !text.contains(['<', '>', '&', '{', '}', '\n', '\r'])
