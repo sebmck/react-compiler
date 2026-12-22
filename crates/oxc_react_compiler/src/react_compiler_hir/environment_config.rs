@@ -110,6 +110,9 @@ pub struct EnvironmentConfig {
 
     pub enable_function_outlining: bool,
     pub enable_jsx_outlining: bool,
+    /// Split the host elements that a function returns into templates and their values.
+    /// Needs a React version with `createTemplate` in `react/jsx-runtime`.
+    pub enable_element_templates: bool,
     pub assert_valid_mutable_ranges: bool,
     pub throw_unknown_exception_testonly: bool,
     pub enable_custom_type_definition_for_reanimated: bool,
@@ -159,6 +162,7 @@ impl Default for EnvironmentConfig {
             enable_emit_instrument_forget: None,
             enable_function_outlining: true,
             enable_jsx_outlining: false,
+            enable_element_templates: false,
             assert_valid_mutable_ranges: false,
             throw_unknown_exception_testonly: false,
             enable_custom_type_definition_for_reanimated: false,

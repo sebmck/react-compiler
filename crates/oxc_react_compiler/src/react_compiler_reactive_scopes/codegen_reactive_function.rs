@@ -39,6 +39,7 @@ use crate::react_compiler_hir::PrimitiveValue;
 use crate::react_compiler_hir::PropertyLiteral;
 use crate::react_compiler_hir::ScopeId;
 use crate::react_compiler_hir::TypeCast;
+use crate::react_compiler_hir::element_template::ElementTemplate;
 use crate::react_compiler_hir::environment::{Environment, OutputMode};
 use crate::react_compiler_hir::reactive::PrunedReactiveScopeBlock;
 use crate::react_compiler_hir::reactive::ReactiveBlock;
@@ -54,6 +55,7 @@ use oxc_diagnostics::OxcDiagnostic;
 use oxc_span::{GetSpan, GetSpanMut, Span};
 
 use crate::react_compiler_reactive_scopes::build_reactive_function::build_reactive_function;
+use crate::react_compiler_reactive_scopes::codegen_element_template::ox_codegen_template_element;
 use crate::react_compiler_reactive_scopes::outline_captured_closures::{
     ClosureOutlinePlan, is_static_outlineable_method_key, plan_captured_closure_outlining,
 };
@@ -180,6 +182,8 @@ pub fn codegen_function<'a>(
     // compiled with fresh contexts (mirrors TS `codegenFunction`).
     let outlined_closures = std::mem::take(&mut cx.outlined_closures);
     drop(cx);
+    // Outlined functions have their own templates.
+    let templates = std::mem::take(&mut env.used_templates);
 
     let mut outlined = ox_codegen_outlined(ast, env, scope, fbt_operands_for_outlined, opts)?;
     outlined.extend(outlined_closures);
@@ -193,6 +197,7 @@ pub fn codegen_function<'a>(
         is_async: func.is_async,
         memo_slots_used: compiled.memo_slots_used,
         outlined,
+        templates,
     })
 }
 
@@ -431,7 +436,7 @@ impl<'a> oxc_ast_visit::VisitMut<'a> for BindingReferenceRenamer<'a, '_> {
     }
 }
 
-fn ox_number<'a>(
+pub(super) fn ox_number<'a>(
     ast: &oxc_ast::builder::AstBuilder<'a>,
     value: f64,
     span: Span,
@@ -441,7 +446,7 @@ fn ox_number<'a>(
 
 /// Allocate a `&'a str` in the arena (satisfies the builders' `IntoIn` slots for
 /// both `Atom` and `Str`).
-fn ox_str<'a>(ast: &oxc_ast::builder::AstBuilder<'a>, s: &str) -> &'a str {
+pub(super) fn ox_str<'a>(ast: &oxc_ast::builder::AstBuilder<'a>, s: &str) -> &'a str {
     oxc_allocator::StringBuilder::from_str_in(s, ast.allocator()).into_str()
 }
 
@@ -3323,6 +3328,7 @@ fn ox_emit_outlined_closure_factory<'a>(
         is_async: false,
         memo_slots_used: 0,
         outlined: Vec::new(),
+        templates: Vec::new(),
     };
     cx.outlined_closures.push(OxcOutlinedFunction { func: factory_fn, fn_type: None });
 
@@ -3555,13 +3561,46 @@ struct JsxSourceSpans {
     closing_name: Option<Span>,
 }
 
+/// An element that's created from a template, with the values of its holes.
+fn ox_codegen_template_values<'a>(
+    cx: &mut OxcContext<'a, '_>,
+    template: &'a ElementTemplate<'a>,
+    props: &[JsxAttribute],
+    span: Option<Span>,
+) -> Result<OxValue<'a>, OxcDiagnostic> {
+    let mut key = None;
+    let mut values = oxc_allocator::ArenaVec::with_capacity_in(props.len(), &cx.ast);
+    for prop in props {
+        let JsxAttribute::Attribute { name, place, .. } = prop else {
+            unreachable!("templates have no spread attributes")
+        };
+        let value = ox_codegen_place_to_expression(cx, place)?;
+        if *name == "key" {
+            key = Some(value);
+        } else {
+            values.push(oxc::ArrayExpressionElement::from(value));
+        }
+    }
+    cx.env.used_templates.push(template);
+    Ok(OxValue::Expression(ox_codegen_template_element(
+        &cx.ast,
+        template,
+        key,
+        values,
+        span.unwrap_or_default(),
+    )))
+}
+
 fn ox_codegen_jsx_expression<'a>(
     cx: &mut OxcContext<'a, '_>,
-    tag: &JsxTag,
+    tag: &JsxTag<'a>,
     props: &[JsxAttribute],
     children: &Option<oxc_allocator::Vec<'a, Place>>,
     spans: JsxSourceSpans,
 ) -> Result<OxValue<'a>, OxcDiagnostic> {
+    if let JsxTag::Template(template) = tag {
+        return ox_codegen_template_values(cx, template, props, spans.element);
+    }
     let opening_span = spans.opening.or(spans.element).unwrap_or_default();
     let opening_name_span = spans.opening_name.unwrap_or(opening_span);
     let mut attributes: oxc_allocator::Vec<'a, oxc::JSXAttributeItem<'a>> =
@@ -3584,6 +3623,7 @@ fn ox_codegen_jsx_expression<'a>(
                 is_fbt,
             )
         }
+        JsxTag::Template(_) => unreachable!("templates aren't printed as JSX"),
     };
 
     let opening_name = ox_expression_to_jsx_tag(cx, &tag_value, opening_name_span)?;
@@ -3626,7 +3666,7 @@ fn ox_codegen_jsx_expression<'a>(
     Ok(OxValue::Expression(element))
 }
 
-fn ox_string_requires_expr_container(s: &str) -> bool {
+pub(super) fn ox_string_requires_expr_container(s: &str) -> bool {
     for c in s.chars() {
         if STRING_REQUIRES_EXPR_CONTAINER_CHARS.contains(c) {
             return true;
@@ -4021,7 +4061,7 @@ fn ox_convert_unary_operator(op: &crate::react_compiler_hir::UnaryOperator) -> o
 // Primitive / literal helpers (oxc)
 // =============================================================================
 
-fn ox_codegen_primitive_value<'a>(
+pub(super) fn ox_codegen_primitive_value<'a>(
     ast: &oxc_ast::builder::AstBuilder<'a>,
     value: &PrimitiveValue,
     span: Span,

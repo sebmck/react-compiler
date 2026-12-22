@@ -3,6 +3,7 @@ mod assert_terminal_blocks_exist;
 mod assert_valid_block_nesting;
 pub mod default_module_type_provider;
 pub mod dominator;
+pub mod element_template;
 pub mod environment;
 pub mod environment_config;
 pub mod globals;
@@ -1272,6 +1273,9 @@ pub struct BuiltinTag<'a> {
 pub enum JsxTag<'a> {
     Place(Place),
     Builtin(BuiltinTag<'a>),
+    /// A host element and what's nested in it. The attributes are its key, if it has one,
+    /// and the values of the holes. See `react_compiler_optimization::element_templates`.
+    Template(&'a element_template::ElementTemplate<'a>),
 }
 
 #[derive(Debug, Clone, Copy)]

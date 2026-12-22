@@ -2,6 +2,7 @@ use oxc_diagnostics::Diagnostics;
 use oxc_span::Span;
 
 use crate::react_compiler_hir::ReactFunctionType;
+use crate::react_compiler_hir::element_template::ElementTemplate;
 
 use super::program::CompileOutput;
 
@@ -61,6 +62,8 @@ pub struct CodegenFunction<'a> {
     pub is_async: bool,
     pub memo_slots_used: u32,
     pub outlined: Vec<OutlinedFunction<'a>>,
+    /// Element templates that the function needs at the module level.
+    pub templates: Vec<&'a ElementTemplate<'a>>,
 }
 
 /// An outlined function extracted during compilation.

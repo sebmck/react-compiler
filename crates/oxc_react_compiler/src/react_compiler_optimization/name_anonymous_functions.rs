@@ -195,6 +195,7 @@ fn name_anonymous_functions_impl<'a>(
                                     if node.generated_name.is_none() {
                                         let element_name = match tag {
                                             JsxTag::Builtin(builtin) => Some(builtin.name),
+                                            JsxTag::Template(template) => Some(template.root.tag),
                                             JsxTag::Place(tag_place) => {
                                                 names.get(&tag_place.identifier).copied()
                                             }

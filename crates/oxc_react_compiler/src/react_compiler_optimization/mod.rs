@@ -1,6 +1,7 @@
 pub mod constant_propagation;
 pub mod dead_code_elimination;
 pub mod drop_manual_memoization;
+pub mod element_templates;
 pub mod hoist_jsx_prop_literals;
 pub mod inline_iifes;
 pub mod merge_consecutive_blocks;
@@ -15,6 +16,7 @@ pub mod prune_unused_labels_hir;
 pub use constant_propagation::constant_propagation;
 pub use dead_code_elimination::dead_code_elimination;
 pub use drop_manual_memoization::drop_manual_memoization;
+pub use element_templates::element_templates;
 pub use hoist_jsx_prop_literals::hoist_jsx_prop_literals;
 pub use inline_iifes::inline_immediately_invoked_function_expressions;
 pub use name_anonymous_functions::name_anonymous_functions;

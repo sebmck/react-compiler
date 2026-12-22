@@ -20,6 +20,7 @@ use crate::diagnostics::{self, ErrorCategory};
 use crate::react_compiler::entrypoint::imports::UidTable;
 use crate::scope::ScopeResolver;
 
+use crate::react_compiler_hir::element_template::ElementTemplate;
 use crate::react_compiler_hir::environment_config::EnvironmentConfig;
 use crate::react_compiler_hir::globals;
 use crate::react_compiler_hir::globals::Global;
@@ -328,6 +329,9 @@ pub struct Environment<'a> {
     // Outlined functions: functions extracted from the component during outlining passes
     outlined_functions: Vec<OutlinedFunctionEntry<'a>>,
 
+    /// The templates that the generated code uses.
+    pub used_templates: Vec<&'a ElementTemplate<'a>>,
+
     // Program-level UID state moved in for O(1) zero-clone collision checking
     // and moved back out to `ProgramContext` after compiling the function.
     uid_table: Option<UidTable<'a>>,
@@ -406,6 +410,7 @@ impl<'a> Environment<'a> {
             reported_template_module_errors: IdentHashSet::default(),
             config: EnvConfigRef::Shared(Arc::clone(&template.config)),
             outlined_functions: Vec::new(),
+            used_templates: Vec::new(),
             uid_table: None,
             fallback_uid_known_names: None,
         }

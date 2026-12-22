@@ -40,6 +40,7 @@ use crate::react_compiler_lowering::lower;
 use crate::react_compiler_optimization::constant_propagation;
 use crate::react_compiler_optimization::dead_code_elimination;
 use crate::react_compiler_optimization::drop_manual_memoization;
+use crate::react_compiler_optimization::element_templates;
 use crate::react_compiler_optimization::hoist_jsx_prop_literals;
 use crate::react_compiler_optimization::inline_immediately_invoked_function_expressions;
 use crate::react_compiler_optimization::merge_consecutive_blocks::merge_consecutive_blocks;
@@ -307,6 +308,13 @@ fn run_compile_fn<'a, const EMIT: bool>(
         if EMIT {
             hoist_jsx_prop_literals(&mut hir, env, &context.opts);
         }
+    }
+
+    if EMIT && env.config.enable_element_templates {
+        element_templates(&mut hir, env, scope);
+    }
+
+    if env.enable_memoization() {
         infer_reactive_scope_variables(&mut hir, env)?;
     }
 

@@ -1,0 +1,163 @@
+---
+source: crates/oxc_react_compiler/tests/snapshot.rs
+input_file: crates/oxc_react_compiler/fixtures/element-templates/evaluation-order.jsx
+---
+import { c as _c } from "react/compiler-runtime";
+import { createTemplate } from "react/jsx-runtime";
+const _template = /* @__PURE__ */ createTemplate("p", (v, k) => <p title={v[0]} key={k}>{v[1]}<b title={v[2]}>{v[3]}</b>{v[4]}</p>, [
+	[
+		[],
+		2,
+		"p",
+		"title"
+	],
+	[
+		[0, 3],
+		1,
+		"p",
+		""
+	],
+	[
+		[1, 3],
+		2,
+		"b",
+		"title"
+	],
+	[
+		[1, 3],
+		0,
+		"b",
+		""
+	],
+	[
+		[2, 3],
+		1,
+		"p",
+		""
+	]
+]);
+// @enableElementTemplates
+function log(value) {
+	console.log(value);
+	return value;
+}
+function KeyFirst(t0) {
+	const $ = _c(9);
+	const { name } = t0;
+	let t1;
+	let t2;
+	let t3;
+	let t4;
+	if ($[0] === Symbol.for("react.memo_cache_sentinel")) {
+		t1 = log("first key");
+		t2 = log("title");
+		t3 = log("before");
+		t4 = log("nested");
+		$[0] = t1;
+		$[1] = t2;
+		$[2] = t3;
+		$[3] = t4;
+	} else {
+		t1 = $[0];
+		t2 = $[1];
+		t3 = $[2];
+		t4 = $[3];
+	}
+	let t5;
+	if ($[4] !== name) {
+		t5 = log(name);
+		$[4] = name;
+		$[5] = t5;
+	} else {
+		t5 = $[5];
+	}
+	let t6;
+	if ($[6] === Symbol.for("react.memo_cache_sentinel")) {
+		t6 = log("after");
+		$[6] = t6;
+	} else {
+		t6 = $[6];
+	}
+	let t7;
+	if ($[7] !== t5) {
+		t7 = _template(t1, [
+			t2,
+			t3,
+			t4,
+			t5,
+			t6
+		]);
+		$[7] = t5;
+		$[8] = t7;
+	} else {
+		t7 = $[8];
+	}
+	return t7;
+}
+// The key of a template is evaluated first, so this isn't one.
+function KeyLast(t0) {
+	const $ = _c(6);
+	const { name } = t0;
+	let t1;
+	let t2;
+	if ($[0] === Symbol.for("react.memo_cache_sentinel")) {
+		t1 = log("title");
+		t2 = log("second key");
+		$[0] = t1;
+		$[1] = t2;
+	} else {
+		t1 = $[0];
+		t2 = $[1];
+	}
+	let t3;
+	if ($[2] !== name) {
+		t3 = log(name);
+		$[2] = name;
+		$[3] = t3;
+	} else {
+		t3 = $[3];
+	}
+	let t4;
+	if ($[4] !== t3) {
+		t4 = <p title={t1} key={t2}><b>{t3}</b></p>;
+		$[4] = t3;
+		$[5] = t4;
+	} else {
+		t4 = $[5];
+	}
+	return t4;
+}
+function Component(t0) {
+	const $ = _c(7);
+	const { name } = t0;
+	let t1;
+	if ($[0] !== name) {
+		t1 = KeyFirst({ name });
+		$[0] = name;
+		$[1] = t1;
+	} else {
+		t1 = $[1];
+	}
+	let t2;
+	if ($[2] !== name) {
+		t2 = KeyLast({ name });
+		$[2] = name;
+		$[3] = t2;
+	} else {
+		t2 = $[3];
+	}
+	let t3;
+	if ($[4] !== t1 || $[5] !== t2) {
+		t3 = [t1, t2];
+		$[4] = t1;
+		$[5] = t2;
+		$[6] = t3;
+	} else {
+		t3 = $[6];
+	}
+	return t3;
+}
+export const FIXTURE_ENTRYPOINT = {
+	fn: Component,
+	params: [{ name: "a" }]
+};

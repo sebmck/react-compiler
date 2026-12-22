@@ -1844,7 +1844,7 @@ fn is_pure_array_shape(elements: &[ArrayElement]) -> bool {
     elements.iter().all(|elem| !matches!(elem, ArrayElement::Spread(_)))
 }
 
-fn is_macro_tag_name(name: &str, env: &Environment<'_>) -> bool {
+pub(super) fn is_macro_tag_name(name: &str, env: &Environment<'_>) -> bool {
     if name == "fbt" || name == "fbs" || name.starts_with("fbt:") || name.starts_with("fbs:") {
         return true;
     }
@@ -1859,6 +1859,7 @@ fn is_macro_jsx_tag(
     match tag {
         JsxTag::Builtin(tag) => is_macro_tag_name(tag.name.as_str(), env),
         JsxTag::Place(place) => macro_tag_ids.contains(&place.identifier),
+        JsxTag::Template(_) => false,
     }
 }
 

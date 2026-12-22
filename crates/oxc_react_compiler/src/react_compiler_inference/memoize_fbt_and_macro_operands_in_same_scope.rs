@@ -228,6 +228,7 @@ fn merge_macro_arguments(
                     let macro_def = match tag {
                         JsxTag::Place(place) => macro_tags.get(&place.identifier).cloned(),
                         JsxTag::Builtin(builtin) => macro_kinds.get(builtin.name.as_str()).cloned(),
+                        JsxTag::Template(_) => None,
                     };
 
                     let macro_def = macro_def.or_else(|| macro_tags.get(&lvalue_id).cloned());

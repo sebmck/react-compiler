@@ -22,8 +22,12 @@ use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::diagnostics::{self, should_panic, with_fallback_label};
 use crate::react_compiler_hir::ReactFunctionType;
+use crate::react_compiler_hir::element_template::ElementTemplate;
 use crate::react_compiler_hir::environment::CompiledEnvironmentTemplate;
 use crate::react_compiler_lowering::FunctionNode;
+use crate::react_compiler_reactive_scopes::codegen_element_template::{
+    CREATE_TEMPLATE_MODULE, CREATE_TEMPLATE_NAME, ox_codegen_template_declaration,
+};
 use crate::scope::ScopeResolver;
 use oxc_allocator::{Allocator, ArenaBox, ArenaVec, CloneIn, GetAddress, GetAllocator};
 use oxc_semantic::{AstNodes, NodeId, Scoping, Semantic, SemanticBuilder};
@@ -2998,6 +3002,7 @@ fn ox_apply_hoisted_gating<'a>(
         is_async: false,
         memo_slots_used: 1,
         outlined: Vec::new(),
+        templates: Vec::new(),
     };
     let replacements = FxHashMap::from_iter([(scope_id, wrapper)]);
     let mut visitor =
@@ -3067,6 +3072,10 @@ fn ox_transform_program<'a>(
     //     placement cannot hoist them past the binding they reference.
     let mut appended_outlined_decls: Vec<Statement<'a>> = Vec::new();
     let needs_memo_import = replacements.iter().any(|r| codegen_uses_memo_cache(&r.codegen_fn));
+    let mut templates = Vec::new();
+    for replacement in &replacements {
+        collect_templates(&replacement.codegen_fn, &mut templates);
+    }
 
     let mut replace_map: FxHashMap<ScopeId, CodegenFunction<'a>> = FxHashMap::default();
     let mut gated_replacements = Vec::new();
@@ -3124,12 +3133,56 @@ fn ox_transform_program<'a>(
         context.add_memo_cache_import();
     }
 
+    if !templates.is_empty() {
+        ox_add_templates_to_program(ast, program, &templates, context);
+    }
+
     ox_add_imports_to_program(ast, program, context, import_span);
 }
 
 fn codegen_uses_memo_cache(codegen_fn: &CodegenFunction<'_>) -> bool {
     codegen_fn.memo_slots_used > 0
         || codegen_fn.outlined.iter().any(|outlined| codegen_uses_memo_cache(&outlined.func))
+}
+
+fn uses_templates(codegen_fn: &CodegenFunction<'_>) -> bool {
+    !codegen_fn.templates.is_empty()
+        || codegen_fn.outlined.iter().any(|outlined| uses_templates(&outlined.func))
+}
+
+fn collect_templates<'a>(
+    codegen_fn: &CodegenFunction<'a>,
+    templates: &mut Vec<&'a ElementTemplate<'a>>,
+) {
+    templates.extend(&codegen_fn.templates);
+    for outlined in &codegen_fn.outlined {
+        collect_templates(&outlined.func, templates);
+    }
+}
+
+/// Declare templates before everything but imports, because the module may render its
+/// components while it's evaluated.
+fn ox_add_templates_to_program<'a>(
+    ast: &AstBuilder<'a>,
+    program: &mut Program<'a>,
+    templates: &[&'a ElementTemplate<'a>],
+    context: &mut ProgramContext<'a>,
+) {
+    let create_template =
+        context.add_import_specifier(CREATE_TEMPLATE_MODULE, CREATE_TEMPLATE_NAME, None).name;
+    let import_count = program
+        .body
+        .iter()
+        .take_while(|statement| matches!(statement, Statement::ImportDeclaration(_)))
+        .count();
+    let mut old_body = std::mem::replace(&mut program.body, ArenaVec::new_in(ast)).into_iter();
+    program.body.extend(old_body.by_ref().take(import_count));
+    program.body.extend(
+        templates
+            .iter()
+            .map(|template| ox_codegen_template_declaration(ast, create_template, template)),
+    );
+    program.body.extend(old_body);
 }
 
 /// Insert outlined function declarations immediately after the statement that
@@ -3549,7 +3602,8 @@ pub fn compile_program<'a, const EMIT: bool>(
         })
         .collect();
 
-    if has_any_gating {
+    let has_templates = replacements.iter().any(|r| uses_templates(&r.codegen_fn));
+    if has_any_gating || has_templates {
         context.init_from_scope(&scope);
     }
 
