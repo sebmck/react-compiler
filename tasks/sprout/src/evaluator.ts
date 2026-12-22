@@ -18,6 +18,7 @@ import * as sharedRuntime from "./shared-runtime.ts";
 import * as featureFlag from "./ReactForgetFeatureFlag.ts";
 import useEffectWrapper from "./useEffectWrapper.ts";
 import * as compilerRuntime from "./compiler-runtime.ts";
+import { createTemplate } from "./element-templates.ts";
 
 const nodeRequire = createRequire(import.meta.url);
 // Keep the fixture module names used by upstream, without installing fake packages.
@@ -31,6 +32,8 @@ const require = (name: string): unknown => {
       return { __esModule: true, default: useEffectWrapper };
     case "react-compiler-runtime":
       return compilerRuntime;
+    case "react/jsx-runtime":
+      return { ...(nodeRequire(name) as object), createTemplate };
     default:
       return nodeRequire(name);
   }

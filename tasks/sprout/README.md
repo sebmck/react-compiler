@@ -6,6 +6,7 @@ workspace dependencies:
 ```sh
 just sprout
 just sprout --filter sprout/
+just sprout --element-templates
 pnpm --dir tasks/sprout test-harness
 ```
 
@@ -20,6 +21,10 @@ fixture-local virtual clock starting at zero; finite timer work drains before
 capturing each render and after unmounting. Non-terminating timer work and unhandled promise rejections
 fail their own fixture. Evaluation has a ten-second timeout. A mismatch, unexpected compiler/evaluator error, or an
 empty runnable selection fails the command.
+
+`--element-templates` compiles every fixture with `enableElementTemplates`. The React
+version here has no `createTemplate`, so `src/element-templates.ts` creates the normal
+element and checks that each hole leads to its value.
 
 Fixtures are discovered recursively under `crates/oxc_react_compiler/fixtures`.
 Every executable fixture must export a usable `FIXTURE_ENTRYPOINT`. They support

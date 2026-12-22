@@ -13,8 +13,15 @@ import type { Fixture } from "./worker.ts";
 const root = resolve(import.meta.dirname, "../../..");
 const fixturesRoot = resolve(root, "crates/oxc_react_compiler/fixtures");
 const extensions = new Set([".js", ".jsx", ".ts", ".tsx", ".mjs", ".cjs", ".mts", ".cts"]);
-const { values } = parseArgs({ options: { filter: { type: "string" } } });
+const { values } = parseArgs({
+  options: { filter: { type: "string" }, "element-templates": { type: "boolean" } },
+});
 const inputs: { path: string; source: string }[] = [];
+
+function withPragma(source: string, pragma: string): string {
+  // Pragmas are only read from the first line.
+  return /^\/\/.*@/.test(source) ? source.replace("\n", ` ${pragma}\n`) : `// ${pragma}\n${source}`;
+}
 const excluded = new Map<string, number>();
 
 for (const entry of readdirSync(fixturesRoot, { recursive: true, withFileTypes: true })) {
@@ -28,7 +35,10 @@ for (const entry of readdirSync(fixturesRoot, { recursive: true, withFileTypes: 
     excluded.set(reason, (excluded.get(reason) ?? 0) + 1);
     if (values.filter) process.stdout.write(`EXCLUDED ${path}: ${reason}\n`);
   } else {
-    inputs.push({ path, source });
+    inputs.push({
+      path,
+      source: values["element-templates"] ? withPragma(source, "@enableElementTemplates") : source,
+    });
   }
 }
 inputs.sort((a, b) => a.path.localeCompare(b.path));
