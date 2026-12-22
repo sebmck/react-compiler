@@ -63,6 +63,12 @@ async function run(code: string) {
     await later(undefined, ticks);
     throw new Error("failed");
   };
+  const uncompiled = async (value: unknown, callback: () => void) => {
+    await null;
+    callback();
+    await null;
+    return value;
+  };
   async function* items(count: number) {
     for (let i = 0; i < count; i++) {
       await null;
@@ -77,14 +83,16 @@ async function run(code: string) {
     )
     .replace("export default", "return");
   // oxlint-disable-next-line no-new-func -- The transformed code has to run here.
-  const main = new Function("runtime", "set", "start", "later", "fail", "items", body)(
-    runtime,
-    check,
-    start,
-    later,
-    fail,
-    items,
-  );
+  const main = new Function(
+    "runtime",
+    "set",
+    "start",
+    "later",
+    "fail",
+    "items",
+    "uncompiled",
+    body,
+  )(runtime, check, start, later, fail, items, uncompiled);
   // Nothing may be left when no code of an Action runs.
   let isDone = false;
   const leaks: string[] = [];
@@ -137,6 +145,42 @@ describe("asyncActions", () => {
   });
 
   it.each<[string, string]>([
+    [
+      "awaits twice",
+      `export default () => start("a", async () => {
+        set("1"); await later(); set("2"); await later(0, 3); set("3");
+      })`,
+    ],
+    [
+      "throws after an await",
+      `export default async () => {
+        const promise = start("a", async () => { await later(); set("before"); throw 1; });
+        await promise.catch(() => set("outside"));
+        await start("b", async () => { await later(); set("next Action"); });
+      }`,
+    ],
+    [
+      "finishes in the other order",
+      `export default async () => {
+        const slow = start("slow", async () => { await later(0, 9); set("slow 1"); await later(); set("slow 2"); });
+        const fast = start("fast", async () => { await later(); set("fast 1"); await later(); set("fast 2"); });
+        await fast; set("between"); await slow; set("outside");
+      }`,
+    ],
+    [
+      "sets the Action before the rest of an expression",
+      `const pair = (a, b) => { set("pair " + a + b); return a; };
+      export default () => start("a", async () => {
+        set(await later("argument"));
+        pair(await later(1), (set("second"), await later(2)));
+        const object = { a: await later("a"), b: set("property") };
+        const text = \`\${await later("t")}\${set("template")}\`;
+        (await later()) || set("or");
+        (await later(set))("callee");
+        const [c = (set("default"), await later("c"))] = [];
+        if (await later(true)) set("condition");
+      })`,
+    ],
     [
       "keeps overlapping Actions apart",
       `export default async () => {
@@ -219,6 +263,20 @@ describe("asyncActions", () => {
       export default () => start("a", async function () { await object.save(1, 2); await (await Store.create()).save(); set("end"); })`,
     ],
   ])("%s", (_, source) => expectActions(source));
+
+  it("comes back after a function that isn't compiled", async () => {
+    const { events, wrong, leaks } = await run(
+      transform(`export default () => start("a", async () => {
+        const id = await uncompiled("x", () => set("callback"));
+        set("after " + id);
+        try { await uncompiled("y", () => { throw 1; }); } catch { set("caught"); }
+      })`),
+    );
+    expect(events).toEqual(["callback", "after x", "caught"]);
+    // Nothing sets the Action again after the `await` in there.
+    expect(wrong).toEqual(["callback has none and not a"]);
+    expect(leaks).toEqual([]);
+  });
 
   it("does nothing without an Action", async () => {
     const source = `export default async () => { set("a"); await later(); set("b"); }`;
