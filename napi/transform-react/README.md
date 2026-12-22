@@ -79,6 +79,7 @@ omitted.
 | `sourcemap`     | `boolean`                           | `false`                | Generate a source map in `result.map`.                                                                  |
 | `jsx`           | `"preserve"` or `JsxOptions`        | Automatic runtime      | Configure the JSX transform. Set to `"preserve"` to leave JSX syntax in the output.                     |
 | `reactCompiler` | `boolean` or `ReactCompilerOptions` | `true`                 | Configure React Compiler. Set to `false` to disable it or `true` to enable it with the default options. |
+| `asyncActions`  | `boolean`                           | `false`                | Experimental. [Keep an Action known after an `await`](#async-actions).                                  |
 
 ### JSX options
 
@@ -208,6 +209,51 @@ import `react-compiler-runtime`, which must be available to the generated code.
 Callback-valued options such as `logger`, function-valued `sources`, and type
 provider callbacks are not supported by the native binding. `sources` accepts
 an array of filename substrings instead.
+
+### Async Actions
+
+`asyncActions` is experimental and off by default. It needs a React build that exports
+`captureAction`, `pauseAction` and `resumeAction` from `react/compiler-runtime`, which no
+released version does.
+
+```js
+startTransition(async () => {
+  await save();
+  setDone(true);
+});
+```
+
+After the `await`, React can't know which Action `setDone` belongs to, because browsers
+have no `AsyncContext` yet. With this option, each async function with an `await`
+remembers the Action it was called in:
+
+```js
+startTransition(async () => {
+  const _action = captureAction();
+  try {
+    resumeAction(_action, await pauseAction(_action, save()));
+    setDone(true);
+  } finally {
+    pauseAction(_action);
+  }
+});
+```
+
+- `captureAction()` returns `null` without an Action, and then the others do nothing.
+- `pauseAction(context, value)` clears the Action if `resumeAction` set it, and returns the
+  value. The part before the first `await` belongs to the caller, so it stays there.
+- `resumeAction(context, value)` sets the Action if the function was paused, and returns
+  the value.
+
+It works for all functions that are compiled with this option, also if they call each
+other. These don't know their Action after a pause:
+
+- callbacks, such as `promise.then(() => setDone(true))` and timers
+- async functions of packages that aren't compiled
+- async generators, functions with `await using`, and functions that jump out of a
+  `for await` loop to a label
+
+Code with `"use server"` stays as it is.
 
 ## Notes
 

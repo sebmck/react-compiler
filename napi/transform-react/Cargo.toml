@@ -26,6 +26,7 @@ oxc = { workspace = true, features = ["full"] }
 oxc_napi = { workspace = true }
 oxc_react_compiler = { workspace = true }
 oxc_sourcemap = { workspace = true, features = ["napi"] }
+rustc-hash = { workspace = true }
 
 napi = { workspace = true }
 napi-derive = { workspace = true }

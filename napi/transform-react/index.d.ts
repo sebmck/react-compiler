@@ -426,6 +426,13 @@ export interface TransformOptions {
    * @default true
    */
   reactCompiler?: boolean | ReactCompilerOptions
+  /**
+   * Keep the Action of an async function known after an `await`. Experimental, and needs
+   * a React version with `captureAction` in `react/compiler-runtime`.
+   *
+   * @default false
+   */
+  asyncActions?: boolean
 }
 
 /** Result returned by the React Compiler transform. */

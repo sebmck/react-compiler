@@ -19,7 +19,9 @@ use oxc_react_compiler::{
 };
 use oxc_sourcemap::napi::SourceMap;
 
+mod async_actions;
 mod options;
+use async_actions::transform_async_actions;
 pub use options::*;
 
 #[cfg(all(
@@ -192,6 +194,7 @@ fn transform_impl(
     let options = options.unwrap_or_default();
     let report_diagnostics = options.report_react_compiler_diagnostics();
     let mut outcomes = options.report_compilation_outcomes().then(Vec::new);
+    let async_actions = options.async_actions.unwrap_or(false);
     let (react_compiler_options, transform_options) = match options.resolve(filename) {
         Ok(options) => options,
         Err(error) => {
@@ -252,8 +255,16 @@ fn transform_impl(
     };
 
     let mut scoping = semantic.into_scoping();
+    let mut has_changed = false;
     if let Some(output) = react_output {
         output.transform(&mut program);
+        has_changed = true;
+    }
+    // After React Compiler, because that doesn't compile functions with a `finally`.
+    if async_actions && transform_async_actions(allocator, &mut program) {
+        has_changed = true;
+    }
+    if has_changed {
         scoping =
             SemanticBuilder::new().with_enum_eval(true).build(&program).semantic.into_scoping();
     }

@@ -47,6 +47,12 @@ pub struct TransformOptions {
     /// @default true
     #[napi(ts_type = "boolean | ReactCompilerOptions")]
     pub react_compiler: Option<Either<bool, ReactCompilerOptions>>,
+
+    /// Keep the Action of an async function known after an `await`. Experimental, and needs
+    /// a React version with `captureAction` in `react/compiler-runtime`.
+    ///
+    /// @default false
+    pub async_actions: Option<bool>,
 }
 
 /// React Compiler options.
