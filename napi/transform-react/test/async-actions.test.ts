@@ -6,7 +6,7 @@ import { transformSync } from "../index";
 type Action = { name: string };
 type Context = { action: Action; state: "started" | "paused" | "resumed" } | null;
 
-function transform(source: string, filename = "actions.js"): string {
+function transform(source: string, filename = "actions.mjs"): string {
   const { code, errors } = transformSync(filename, source, {
     asyncActions: true,
     reactCompiler: false,
@@ -296,7 +296,7 @@ describe("asyncActions", () => {
     "await a;",
   ])("leaves alone: %s", (source) => {
     expect(transform(source)).toBe(
-      transformSync("actions.js", source, { reactCompiler: false }).code,
+      transformSync("actions.mjs", source, { reactCompiler: false }).code,
     );
   });
 
@@ -306,8 +306,9 @@ describe("asyncActions", () => {
     expect(code).toContain("pauseAction as _pauseAction2");
   });
 
-  it("uses require in scripts", () => {
-    const code = transform("module.exports = async () => { await a; };", "actions.cjs");
+  // A file without imports and exports is a script, as it is for React Compiler.
+  it.each(["actions.cjs", "actions.js"])("uses require in scripts: %s", (filename) => {
+    const code = transform("module.exports = async () => { await a; };", filename);
     expect(code).toContain('= require("react/compiler-runtime")');
     expect(code).not.toContain("import ");
   });
