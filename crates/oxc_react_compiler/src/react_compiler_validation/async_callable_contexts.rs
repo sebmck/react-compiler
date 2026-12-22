@@ -1,3 +1,5 @@
+use std::collections::hash_map::Entry;
+use std::hash::Hash;
 use std::rc::Rc;
 
 use oxc_span::Span;
@@ -7,14 +9,18 @@ use super::validate_locals_not_reassigned_after_render::no_alias_callback_parame
 use crate::react_compiler_hir::environment::Environment;
 use crate::react_compiler_hir::visitors::{
     each_instruction_value_lvalue, each_instruction_value_operand, each_terminal_operand,
+    each_terminal_successor,
 };
 use crate::react_compiler_hir::{
     ArrayElement, ArrayPatternElement, BlockId, HirFunction, IdentifierId, Instruction,
     InstructionId, InstructionKind, InstructionValue, ObjectPropertyKey, ObjectPropertyOrSpread,
     ParamPattern, Pattern, PlaceOrSpread, PrimitiveValue, Terminal,
 };
+use crate::react_compiler_utils::SnapshotMap;
 
 type Captures = FxHashMap<IdentifierId, FxHashSet<IdentifierId>>;
+/// The possible current values of each context binding at one point of the function.
+pub(super) type ContextValues = SnapshotMap<IdentifierId, Rc<FxHashSet<IdentifierId>>>;
 type Properties = FxHashMap<Option<String>, Values>;
 
 #[derive(Clone, PartialEq, Eq, Hash)]
@@ -25,7 +31,7 @@ struct Projection {
 
 // Parameter member reads retain their source until a caller supplies the object.
 // Instruction identities make this graph finite even for cyclic property walks.
-type Projections = FxHashMap<IdentifierId, FxHashSet<Projection>>;
+type Projections = SnapshotMap<IdentifierId, FxHashSet<Projection>>;
 
 #[derive(Clone, PartialEq, Eq)]
 struct Arguments {
@@ -89,7 +95,41 @@ impl DeferredCall {
     }
 }
 
-type DeferredCalls = FxHashMap<IdentifierId, DeferredCall>;
+type DeferredCalls = SnapshotMap<IdentifierId, DeferredCall>;
+
+/// The union of two sets, or `None` when `values` already has everything in `other`.
+fn merge_sets<T: Clone + Eq + Hash>(
+    values: &FxHashSet<T>,
+    other: &FxHashSet<T>,
+) -> Option<FxHashSet<T>> {
+    (!other.is_subset(values)).then(|| {
+        let mut merged = values.clone();
+        merged.extend(other.iter().cloned());
+        merged
+    })
+}
+
+/// Merge two entries of a state. Equal entries stay as they are, so that the states
+/// keep sharing them.
+fn merge_entries<T: Clone + PartialEq>(
+    entry: &T,
+    other: &T,
+    merge: impl FnOnce(&mut T, &T),
+) -> Option<T> {
+    (entry != other).then(|| {
+        let mut merged = entry.clone();
+        merge(&mut merged, other);
+        merged
+    })
+}
+
+pub(super) fn merge_context_values(target: &mut ContextValues, source: &ContextValues) {
+    target.merge(source, |values, other| merge_sets(values, other).map(Rc::new));
+}
+
+fn merge_deferred_calls(target: &mut DeferredCalls, source: &DeferredCalls) {
+    target.merge(source, |call, other| merge_entries(call, other, DeferredCall::merge));
+}
 
 /// Calls executed by a function are distinct from its returned values. A caller
 /// resolves captured or parameter callees before applying nested async effects.
@@ -487,7 +527,7 @@ pub(super) struct AsyncInvocation {
     pub deferred_captures: FxHashSet<IdentifierId>,
     pub snapshot_captures: FxHashSet<IdentifierId>,
     pub eager_captures: FxHashSet<IdentifierId>,
-    pub context_values: Rc<Captures>,
+    pub context_values: ContextValues,
 }
 
 pub(super) struct AsyncCallables {
@@ -521,13 +561,8 @@ pub(super) struct ReturnedCallables {
 struct Callable {
     is_async: bool,
     generator: bool,
-    deferred_captures: FxHashSet<IdentifierId>,
-    snapshot_captures: FxHashSet<IdentifierId>,
-    context_values: Rc<Captures>,
-    returned: Option<Rc<ReturnedCallables>>,
-    capture_members: FxHashMap<IdentifierId, FxHashSet<String>>,
-    capture_reads: FxHashMap<IdentifierId, FxHashSet<String>>,
-    eager_captures: FxHashSet<IdentifierId>,
+    context_values: ContextValues,
+    returned: Rc<ReturnedCallables>,
     bound_arguments: Arguments,
 }
 
@@ -557,21 +592,24 @@ impl Values {
                     continue;
                 };
                 into.bound_arguments.merge(&callable.bound_arguments);
-                if Rc::ptr_eq(&into.context_values, &callable.context_values) {
-                    continue;
-                }
-                let into = Rc::make_mut(&mut into.context_values);
-                for (&binding, values) in callable.context_values.iter() {
-                    into.entry(binding).or_default().extend(values);
-                }
+                merge_context_values(&mut into.context_values, &callable.context_values);
             }
         }
     }
 
-    fn update_context(&mut self, binding: IdentifierId, values: &FxHashSet<IdentifierId>) {
-        for callable in self.contexts.values_mut().chain(self.iterators.values_mut()) {
-            Rc::make_mut(&mut callable.context_values).insert(binding, values.clone());
-        }
+    /// These values after a store to `binding`, or `None` when no function observes it.
+    fn with_context(
+        &self,
+        binding: IdentifierId,
+        values: &Rc<FxHashSet<IdentifierId>>,
+    ) -> Option<Self> {
+        (!self.contexts.is_empty() || !self.iterators.is_empty()).then(|| {
+            let mut updated = self.clone();
+            for callable in updated.contexts.values_mut().chain(updated.iterators.values_mut()) {
+                callable.context_values.insert(binding, Rc::clone(values));
+            }
+            updated
+        })
     }
 }
 
@@ -625,19 +663,19 @@ impl CollectionContents {
     }
 }
 
-#[derive(Clone, Default, PartialEq, Eq)]
+#[derive(Clone, Default)]
 struct CallableState {
-    values: FxHashMap<IdentifierId, Values>,
-    context_values: Captures,
-    properties: FxHashMap<IdentifierId, Properties>,
-    keys: FxHashMap<IdentifierId, String>,
-    builtin_function_methods: FxHashMap<IdentifierId, String>,
-    array_lengths: FxHashMap<IdentifierId, usize>,
-    arrays: FxHashSet<IdentifierId>,
-    collections: FxHashMap<IdentifierId, CollectionContents>,
+    values: SnapshotMap<IdentifierId, Rc<Values>>,
+    context_values: ContextValues,
+    properties: SnapshotMap<IdentifierId, Properties>,
+    keys: SnapshotMap<IdentifierId, String>,
+    builtin_function_methods: SnapshotMap<IdentifierId, String>,
+    array_lengths: SnapshotMap<IdentifierId, usize>,
+    arrays: SnapshotMap<IdentifierId, ()>,
+    collections: SnapshotMap<IdentifierId, CollectionContents>,
     projections: Projections,
     deferred_calls: DeferredCalls,
-    pending: FxHashMap<IdentifierId, PendingCapture>,
+    pending: SnapshotMap<IdentifierId, PendingCapture>,
 }
 
 impl CallableState {
@@ -653,18 +691,18 @@ impl CallableState {
         while let Some((id, mut members)) = pending.pop() {
             let mut collection_callback = false;
             if members.as_ref().is_some_and(|members| members.contains("forEach"))
-                && !self.properties.get(&id).is_some_and(|properties| {
+                && !self.properties.get(id).is_some_and(|properties| {
                     properties.contains_key(&Some("forEach".to_string()))
                         || properties.contains_key(&None)
                 })
-                && let Some(contents) = self.collections.get(&id)
+                && let Some(contents) = self.collections.get(id)
             {
                 collection_callback = true;
                 for value in contents.keys.identities.iter().chain(&contents.values.identities) {
                     pending.push((*value, None));
                 }
             }
-            if self.arrays.contains(&id)
+            if self.arrays.contains_key(id)
                 && members.as_ref().is_some_and(|members| {
                     members.iter().any(|member| {
                         matches!(
@@ -683,7 +721,7 @@ impl CallableState {
                                 | "reduceRight"
                                 | "sort"
                                 | "toSorted"
-                        ) && self.properties.get(&id).is_some_and(|properties| {
+                        ) && self.properties.get(id).is_some_and(|properties| {
                             !properties.contains_key(&Some(member.clone()))
                         })
                     })
@@ -702,7 +740,7 @@ impl CallableState {
             } else {
                 capture.dependencies.insert(id, members.clone());
             }
-            let callable = self.values.get(&id).filter(|values| !values.contexts.is_empty());
+            let callable = self.values.get(id).filter(|values| !values.contexts.is_empty());
             if members.is_none()
                 && let Some(callable) = callable
             {
@@ -710,7 +748,7 @@ impl CallableState {
                 capture.observed.extend(callable.contexts.keys().copied());
                 continue;
             }
-            let Some(properties) = self.properties.get(&id) else {
+            let Some(properties) = self.properties.get(id) else {
                 if !collection_callback {
                     capture.observed.insert(id);
                 }
@@ -735,14 +773,17 @@ impl CallableState {
         }
     }
 
-    fn capture(&self, binding: IdentifierId, callable: &Callable) -> PendingCapture {
+    fn capture(
+        &self,
+        binding: IdentifierId,
+        context_values: &ContextValues,
+        members: Option<FxHashSet<String>>,
+    ) -> PendingCapture {
         let mut capture = PendingCapture {
-            roots: callable
-                .context_values
-                .get(&binding)
-                .cloned()
-                .unwrap_or_else(|| FxHashSet::from_iter([binding])),
-            members: callable.capture_reads.get(&binding).cloned(),
+            roots: context_values
+                .get(binding)
+                .map_or_else(|| FxHashSet::from_iter([binding]), |values| (**values).clone()),
+            members,
             ..PendingCapture::default()
         };
         self.refresh_capture(&mut capture);
@@ -751,13 +792,15 @@ impl CallableState {
 
     fn invocation(
         &mut self,
-        mut callable: Callable,
+        callable: &Callable,
         arguments: Option<&Arguments>,
     ) -> AsyncInvocation {
-        if let Some(arguments) = arguments
-            && let Some(summary) = &callable.returned
-        {
-            let (substitutions, rest) = self.call_substitutions(&callable, summary, arguments);
+        let summary = &callable.returned;
+        let mut context_values = callable.context_values.clone();
+        // Bindings whose reads are no longer limited to the named members.
+        let mut flattened_bindings = FxHashSet::default();
+        if let Some(arguments) = arguments {
+            let (substitutions, rest) = self.call_substitutions(callable, summary, arguments);
             for (&binding, sources) in &summary.parameter_values {
                 let mut flattened_rest = false;
                 let identities = sources
@@ -788,16 +831,15 @@ impl CallableState {
                     })
                     .collect();
                 if flattened_rest {
-                    callable.capture_reads.remove(&binding);
+                    flattened_bindings.insert(binding);
                 }
-                Rc::make_mut(&mut callable.context_values).insert(binding, identities);
+                context_values.insert(binding, Rc::new(identities));
             }
             for &(parameter, _) in &summary.params {
                 if !summary.parameter_values.contains_key(&parameter)
                     && let Some(values) = substitutions.get(&parameter)
                 {
-                    Rc::make_mut(&mut callable.context_values)
-                        .insert(parameter, values.identities.clone());
+                    context_values.insert(parameter, Rc::new(values.identities.clone()));
                 }
                 if let Some(elements) = rest.get(&parameter)
                     && let Some(members) = summary.capture_members.get(&parameter)
@@ -813,38 +855,43 @@ impl CallableState {
                         })
                         .flat_map(|values| values.identities.iter().copied())
                         .collect();
-                    Rc::make_mut(&mut callable.context_values).insert(parameter, identities);
+                    context_values.insert(parameter, Rc::new(identities));
                 }
             }
         }
-        let mut contexts = (*callable.context_values).clone();
-        for &binding in &callable.eager_captures {
-            contexts.insert(binding, self.capture(binding, &callable).observed);
+        let members = |binding: IdentifierId| {
+            if flattened_bindings.contains(&binding) {
+                None
+            } else {
+                summary.capture_reads.get(&binding).cloned()
+            }
+        };
+        let mut contexts = context_values.clone();
+        for &binding in &summary.eager_captures {
+            let capture = self.capture(binding, &context_values, members(binding));
+            contexts.insert(binding, Rc::new(capture.observed));
         }
-        for &binding in callable.deferred_captures.union(&callable.snapshot_captures) {
-            let mut capture = self.capture(binding, &callable);
-            capture.live = callable.deferred_captures.contains(&binding);
-            if callable.snapshot_captures.contains(&binding) {
+        for &binding in summary.deferred_captures.union(&summary.snapshot_captures) {
+            let mut capture = self.capture(binding, &context_values, members(binding));
+            capture.live = summary.deferred_captures.contains(&binding);
+            if summary.snapshot_captures.contains(&binding) {
                 capture.snapshots.clone_from(&capture.roots);
                 if !capture.live {
                     capture.roots.clear();
                 }
             }
-            if let Some(current) = self.pending.get_mut(&binding) {
+            if let Some(current) = self.pending.get_mut(binding) {
                 current.merge(&capture);
             } else {
                 self.pending.insert(binding, capture);
             }
         }
         AsyncInvocation {
-            reassignment: callable
-                .returned
-                .as_ref()
-                .and_then(|summary| summary.generator_reassignment),
-            eager_captures: callable.eager_captures,
-            deferred_captures: callable.deferred_captures,
-            snapshot_captures: callable.snapshot_captures,
-            context_values: Rc::new(contexts),
+            reassignment: summary.generator_reassignment,
+            eager_captures: summary.eager_captures.clone(),
+            deferred_captures: summary.deferred_captures.clone(),
+            snapshot_captures: summary.snapshot_captures.clone(),
+            context_values: contexts,
         }
     }
 
@@ -859,8 +906,9 @@ impl CallableState {
                 continue;
             }
             if callable.is_async {
-                invocations.push(self.invocation(callable.clone(), call.arguments.as_ref()));
-            } else if let Some(summary) = &callable.returned {
+                invocations.push(self.invocation(callable, call.arguments.as_ref()));
+            } else {
+                let summary = &callable.returned;
                 let empty = Arguments::default();
                 let (substitutions, rest) = self.call_substitutions(
                     callable,
@@ -903,15 +951,17 @@ impl CallableState {
 
     fn pending_observation(&self) -> AsyncInvocation {
         let mut contexts = self.context_values.clone();
-        for (&binding, capture) in &self.pending {
-            contexts.insert(binding, capture.observed.clone());
-        }
+        let mut deferred_captures = FxHashSet::default();
+        self.pending.for_each(|binding, capture| {
+            contexts.insert(binding, Rc::new(capture.observed.clone()));
+            deferred_captures.insert(binding);
+        });
         AsyncInvocation {
             reassignment: None,
             eager_captures: FxHashSet::default(),
-            deferred_captures: self.pending.keys().copied().collect(),
+            deferred_captures,
             snapshot_captures: FxHashSet::default(),
-            context_values: Rc::new(contexts),
+            context_values: contexts,
         }
     }
 
@@ -981,7 +1031,7 @@ impl CallableState {
             matches!(signature.canonical_name.as_deref(), Some("Set.forEach" | "Map.forEach"));
         if collection_callback {
             for id in self.values(receiver.identifier).identities {
-                if let Some(contents) = self.collections.get(&id) {
+                if let Some(contents) = self.collections.get(id) {
                     items.extend(&contents.values);
                     keys.extend(&contents.keys);
                 }
@@ -1025,9 +1075,9 @@ impl CallableState {
             (InstructionValue::NewExpression { .. }, Some(name @ ("Set" | "Map"))) => {
                 let mut contents = CollectionContents::default();
                 for source in argument(0).identities {
-                    if let Some(existing) = self.collections.get(&source) {
+                    if let Some(existing) = self.collections.get(source) {
                         contents.extend(existing);
-                    } else if let Some(properties) = self.properties.get(&source) {
+                    } else if let Some(properties) = self.properties.get(source) {
                         for (key, item) in properties {
                             if key.as_ref().is_some_and(|key| key.parse::<usize>().is_err()) {
                                 continue;
@@ -1053,7 +1103,7 @@ impl CallableState {
                 let key = argument(0);
                 let value = if name == "Map.set" { argument(1) } else { key.clone() };
                 for object in &objects.identities {
-                    if let Some(contents) = self.collections.get_mut(object) {
+                    if let Some(contents) = self.collections.get_mut(*object) {
                         if name.ends_with(".clear") {
                             if objects.identities.len() == 1 {
                                 *contents = CollectionContents::default();
@@ -1066,7 +1116,7 @@ impl CallableState {
                 }
                 self.refresh_pending(&objects, Some(&"forEach".to_string()));
                 if matches!(name, "Set.add" | "Map.set") {
-                    self.values.insert(instruction.lvalue.identifier, objects);
+                    self.values.insert(instruction.lvalue.identifier, Rc::new(objects));
                 }
             }
             _ => {}
@@ -1074,86 +1124,103 @@ impl CallableState {
     }
 
     fn values(&self, identifier: IdentifierId) -> Values {
-        self.values.get(&identifier).cloned().unwrap_or_default()
+        self.values.get(identifier).map_or_default(|values| (**values).clone())
     }
 
     fn copy(&mut self, from: IdentifierId, into: IdentifierId) {
-        self.values.insert(into, self.values(from));
-        if let Some(key) = self.keys.get(&from).cloned() {
+        let values = self.values.get(from).cloned().unwrap_or_default();
+        self.values.insert(into, values);
+        if let Some(key) = self.keys.get(from).cloned() {
             self.keys.insert(into, key);
         } else {
-            self.keys.remove(&into);
+            self.keys.remove(into);
         }
-        if let Some(method) = self.builtin_function_methods.get(&from).cloned() {
+        if let Some(method) = self.builtin_function_methods.get(from).cloned() {
             self.builtin_function_methods.insert(into, method);
         } else {
-            self.builtin_function_methods.remove(&into);
+            self.builtin_function_methods.remove(into);
         }
     }
 
     fn allocate(&mut self, identifier: IdentifierId) {
-        self.values.insert(identifier, Values::single(identifier));
+        self.values.insert(identifier, Rc::new(Values::single(identifier)));
     }
 
     fn update_context(&mut self, binding: IdentifierId) {
         let values = self.values(binding).identities;
-        if let Some(mut capture) = self.pending.remove(&binding) {
+        if let Some(mut capture) = self.pending.remove(binding) {
             if capture.live {
                 capture.roots.clone_from(&values);
                 self.refresh_capture(&mut capture);
             }
             self.pending.insert(binding, capture);
         }
-        self.context_values.insert(binding, values.clone());
-        for value in self.values.values_mut() {
-            value.update_context(binding, &values);
-        }
-        for contents in self.collections.values_mut() {
-            contents.keys.update_context(binding, &values);
-            contents.values.update_context(binding, &values);
-        }
-        for properties in self.properties.values_mut() {
-            for value in properties.values_mut() {
-                value.update_context(binding, &values);
+        let values = Rc::new(values);
+        self.context_values.insert(binding, Rc::clone(&values));
+        // Copies of a value share it, so they are updated together.
+        let mut updated: FxHashMap<*const Values, Rc<Values>> = FxHashMap::default();
+        self.values.update(|_, value| {
+            if let Some(updated) = updated.get(&Rc::as_ptr(value)) {
+                return Some(Rc::clone(updated));
             }
-        }
+            let updated_value = Rc::new(value.with_context(binding, &values)?);
+            updated.insert(Rc::as_ptr(value), Rc::clone(&updated_value));
+            Some(updated_value)
+        });
+        self.collections.update(|_, contents| {
+            let keys = contents.keys.with_context(binding, &values);
+            let values = contents.values.with_context(binding, &values);
+            (keys.is_some() || values.is_some()).then(|| CollectionContents {
+                keys: keys.unwrap_or_else(|| contents.keys.clone()),
+                values: values.unwrap_or_else(|| contents.values.clone()),
+            })
+        });
+        self.properties.update(|_, properties| {
+            let mut updated: Option<Properties> = None;
+            for (key, value) in properties {
+                if let Some(value) = value.with_context(binding, &values) {
+                    updated.get_or_insert_with(|| properties.clone()).insert(key.clone(), value);
+                }
+            }
+            updated
+        });
     }
 
     fn merge(&mut self, other: &Self) {
-        for (&binding, capture) in &other.pending {
-            if let Some(into) = self.pending.get_mut(&binding) {
-                into.merge(capture);
-            } else {
-                self.pending.insert(binding, capture.clone());
-            }
-        }
-        for (&binding, values) in &other.context_values {
-            self.context_values.entry(binding).or_default().extend(values);
-        }
-        for (&id, values) in &other.values {
-            self.values.entry(id).or_default().extend(values);
-        }
-        for (&object, properties) in &other.properties {
-            merge_properties(self.properties.entry(object).or_default(), properties);
-        }
-        self.keys.retain(|id, key| other.keys.get(id) == Some(key));
-        self.builtin_function_methods
-            .retain(|id, method| other.builtin_function_methods.get(id) == Some(method));
-        self.array_lengths.retain(|id, length| other.array_lengths.get(id) == Some(length));
-        self.arrays.extend(&other.arrays);
-        for (&id, contents) in &other.collections {
-            self.collections.entry(id).or_default().extend(contents);
-        }
-        for (&id, call) in &other.deferred_calls {
-            if let Some(into) = self.deferred_calls.get_mut(&id) {
-                into.merge(call);
-            } else {
-                self.deferred_calls.insert(id, call.clone());
-            }
-        }
-        for (&id, projections) in &other.projections {
-            self.projections.entry(id).or_default().extend(projections.iter().cloned());
-        }
+        self.pending.merge(&other.pending, |capture, other| {
+            merge_entries(capture, other, PendingCapture::merge)
+        });
+        merge_context_values(&mut self.context_values, &other.context_values);
+        self.values.merge(&other.values, |values, other| {
+            merge_entries(values, other, |values, other| Rc::make_mut(values).extend(other))
+        });
+        self.properties.merge(&other.properties, |properties, other| {
+            merge_entries(properties, other, merge_properties)
+        });
+        self.keys.intersect(&other.keys);
+        self.builtin_function_methods.intersect(&other.builtin_function_methods);
+        self.array_lengths.intersect(&other.array_lengths);
+        self.arrays.merge(&other.arrays, |(), ()| None);
+        self.collections.merge(&other.collections, |contents, other| {
+            merge_entries(contents, other, CollectionContents::extend)
+        });
+        merge_deferred_calls(&mut self.deferred_calls, &other.deferred_calls);
+        self.projections.merge(&other.projections, merge_sets);
+    }
+
+    /// Become `next` and return whether that changed anything.
+    fn replace(&mut self, next: &Self) -> bool {
+        self.values.replace(&next.values)
+            | self.context_values.replace(&next.context_values)
+            | self.properties.replace(&next.properties)
+            | self.keys.replace(&next.keys)
+            | self.builtin_function_methods.replace(&next.builtin_function_methods)
+            | self.array_lengths.replace(&next.array_lengths)
+            | self.arrays.replace(&next.arrays)
+            | self.collections.replace(&next.collections)
+            | self.projections.replace(&next.projections)
+            | self.deferred_calls.replace(&next.deferred_calls)
+            | self.pending.replace(&next.pending)
     }
 
     fn key(&self, property: &ObjectPropertyKey<'_>) -> Option<String> {
@@ -1161,15 +1228,15 @@ impl CallableState {
             ObjectPropertyKey::Identifier { name, .. } | ObjectPropertyKey::String { name, .. } => {
                 Some(name.to_string())
             }
-            ObjectPropertyKey::Computed { name, .. } => self.keys.get(&name.identifier).cloned(),
+            ObjectPropertyKey::Computed { name, .. } => self.keys.get(name.identifier).cloned(),
         }
     }
 
     fn properties(&self, identifier: IdentifierId) -> Properties {
         let mut result = Properties::default();
-        for object in self.values.get(&identifier).into_iter().flat_map(|values| &values.identities)
+        for object in self.values.get(identifier).into_iter().flat_map(|values| &values.identities)
         {
-            if let Some(properties) = self.properties.get(object) {
+            if let Some(properties) = self.properties.get(*object) {
                 merge_properties(&mut result, properties);
             }
         }
@@ -1187,7 +1254,7 @@ impl CallableState {
         {
             self.builtin_function_methods.insert(into, key.clone());
         } else {
-            self.builtin_function_methods.remove(&into);
+            self.builtin_function_methods.remove(into);
         }
         let mut values = if key.is_some() {
             properties.get(&key).or_else(|| properties.get(&None)).cloned().unwrap_or_default()
@@ -1198,16 +1265,15 @@ impl CallableState {
             })
         };
         for object in self.values(object).identities {
-            if self.projections.contains_key(&object) {
+            if self.projections.contains_key(object) {
                 self.projections
-                    .entry(into)
-                    .or_default()
+                    .get_or_insert_with(into, FxHashSet::default)
                     .insert(Projection { object, key: key.clone() });
                 values.identities.insert(into);
             }
         }
-        self.values.insert(into, values);
-        self.keys.remove(&into);
+        self.values.insert(into, Rc::new(values));
+        self.keys.remove(into);
     }
 
     fn invoked(&self, instruction: &InstructionValue<'_>) -> Values {
@@ -1217,11 +1283,15 @@ impl CallableState {
             InstructionValue::MethodCall { receiver, property, .. } => {
                 if self
                     .builtin_function_methods
-                    .get(&property.identifier)
+                    .get(property.identifier)
                     .is_some_and(|method| method != "bind")
                 {
                     let mut values = self.values(receiver.identifier);
-                    if self.builtin_function_methods[&property.identifier] == "next" {
+                    if self
+                        .builtin_function_methods
+                        .get(property.identifier)
+                        .is_some_and(|method| method == "next")
+                    {
                         values.contexts = std::mem::take(&mut values.iterators);
                         for callable in values.contexts.values_mut() {
                             callable.generator = false;
@@ -1238,7 +1308,7 @@ impl CallableState {
     }
 
     fn array_length(&self, values: &Values) -> Option<usize> {
-        let mut lengths = values.identities.iter().map(|id| self.array_lengths.get(id).copied());
+        let mut lengths = values.identities.iter().map(|&id| self.array_lengths.get(id).copied());
         let length = lengths.next()??;
         lengths.all(|other| other == Some(length)).then_some(length)
     }
@@ -1267,7 +1337,7 @@ impl CallableState {
     fn project(&self, objects: &Values, key: &Option<String>) -> Values {
         let mut result = Values::default();
         for object in &objects.identities {
-            let Some(properties) = self.properties.get(object) else { continue };
+            let Some(properties) = self.properties.get(*object) else { continue };
             if key.is_some() {
                 if let Some(values) = properties.get(key).or_else(|| properties.get(&None)) {
                     result.extend(values);
@@ -1293,7 +1363,7 @@ impl CallableState {
         if let Some(values) = substitutions.get(&id) {
             return Some(values.clone());
         }
-        if let Some(call) = deferred_calls.get(&id) {
+        if let Some(call) = deferred_calls.get(id) {
             if !visiting.insert(id) {
                 return None;
             }
@@ -1337,7 +1407,7 @@ impl CallableState {
             visiting.remove(&id);
             return Some(result);
         }
-        let sources = projections.get(&id)?;
+        let sources = projections.get(id)?;
         if sources.is_empty() || !visiting.insert(id) {
             return None;
         }
@@ -1392,10 +1462,10 @@ impl CallableState {
         let mut substitutions = FxHashMap::default();
         let mut rest_arguments = FxHashMap::default();
         for &binding in &returned.external_contexts {
-            if let Some(identities) = callable.context_values.get(&binding) {
+            if let Some(identities) = callable.context_values.get(binding) {
                 let mut values = Values::default();
-                values.identities.clone_from(identities);
-                for &id in identities {
+                values.identities.clone_from(&**identities);
+                for &id in identities.iter() {
                     values.extend(&self.values(id));
                 }
                 substitutions.insert(binding, values);
@@ -1440,7 +1510,7 @@ impl CallableState {
             InstructionValue::CallExpression { args, .. }
             | InstructionValue::NewExpression { args, .. } => self.arguments(args),
             InstructionValue::MethodCall { receiver, property, args, .. } => {
-                match self.builtin_function_methods.get(&property.identifier).map(String::as_str) {
+                match self.builtin_function_methods.get(property.identifier).map(String::as_str) {
                     Some("bind") => {
                         binding = Some(receiver.identifier);
                         self.arguments(args).skip(1)
@@ -1490,7 +1560,7 @@ impl CallableState {
                 callable.bound_arguments.append(&arguments);
             }
             values.identities = FxHashSet::from_iter([instruction.lvalue.identifier]);
-            self.values.insert(instruction.lvalue.identifier, values);
+            self.values.insert(instruction.lvalue.identifier, Rc::new(values));
             return;
         }
         let invoked = self.invoked(&instruction.value);
@@ -1520,16 +1590,16 @@ impl CallableState {
         let callees: FxHashSet<_> = invoked
             .identities
             .iter()
-            .filter(|id| self.projections.contains_key(id))
+            .filter(|id| self.projections.contains_key(**id))
             .copied()
             .collect();
         if !callees.is_empty() {
             self.deferred_calls
                 .insert(instruction.lvalue.identifier, DeferredCall { callees, arguments });
-            self.projections.entry(instruction.lvalue.identifier).or_default();
+            self.projections.get_or_insert_with(instruction.lvalue.identifier, FxHashSet::default);
             result.identities.insert(instruction.lvalue.identifier);
         }
-        self.values.insert(instruction.lvalue.identifier, result);
+        self.values.insert(instruction.lvalue.identifier, Rc::new(result));
     }
 
     fn returned_values(
@@ -1542,9 +1612,7 @@ impl CallableState {
         if callable.is_async {
             return Values::default();
         }
-        let Some(returned) = &callable.returned else {
-            return Values::default();
-        };
+        let returned = &callable.returned;
         let (substitutions, rest_arguments) =
             self.call_substitutions(callable, returned, arguments);
         self.substitute_values(
@@ -1581,17 +1649,18 @@ impl CallableState {
             }
         }
         for closure in values.contexts.values_mut().chain(values.iterators.values_mut()) {
-            for (&binding, values) in Rc::make_mut(&mut closure.context_values).iter_mut() {
-                if returned.external_contexts.contains(&binding)
+            let capture_members = &closure.returned.capture_members;
+            closure.context_values.update(|binding, values| {
+                let current = if returned.external_contexts.contains(&binding)
                     && let Some(current) = substitutions.get(&binding)
                 {
-                    *values = current.identities.clone();
+                    current.identities.clone()
                 } else {
-                    *values = values
+                    values
                         .iter()
                         .flat_map(|value| {
                             if let Some(elements) = rest_arguments.get(value)
-                                && let Some(members) = closure.capture_members.get(&binding)
+                                && let Some(members) = capture_members.get(&binding)
                             {
                                 return members
                                     .iter()
@@ -1618,9 +1687,10 @@ impl CallableState {
                                 |values| values.identities,
                             )
                         })
-                        .collect();
-                }
-            }
+                        .collect()
+                };
+                (current != **values).then(|| Rc::new(current))
+            });
         }
         values
     }
@@ -1629,8 +1699,8 @@ impl CallableState {
         let objects = self.values(object);
         let definite = objects.identities.len() == 1 && key.is_some();
         for &object in &objects.identities {
-            self.array_lengths.remove(&object);
-            let properties = self.properties.entry(object).or_default();
+            self.array_lengths.remove(object);
+            let properties = self.properties.get_or_insert_with(object, Properties::default);
             if key.is_none() {
                 for property in properties.values_mut() {
                     property.extend(&values);
@@ -1649,25 +1719,20 @@ impl CallableState {
     fn refresh_pending(&mut self, objects: &Values, key: Option<&String>) {
         // Update only pending reads touched by this write. Recomputing every
         // capture after a CFG join would mix in stores from non-invoking paths.
-        let affected: Vec<_> = self
-            .pending
-            .iter()
-            .filter_map(|(&binding, capture)| {
-                objects
-                    .identities
-                    .iter()
-                    .any(|object| {
-                        capture.dependencies.get(object).is_some_and(|members| {
-                            key.is_none_or(|key| {
-                                members.as_ref().is_none_or(|members| members.contains(key))
-                            })
-                        })
+        let mut affected = Vec::new();
+        self.pending.for_each(|binding, capture| {
+            if objects.identities.iter().any(|object| {
+                capture.dependencies.get(object).is_some_and(|members| {
+                    key.is_none_or(|key| {
+                        members.as_ref().is_none_or(|members| members.contains(key))
                     })
-                    .then_some(binding)
-            })
-            .collect();
+                })
+            }) {
+                affected.push(binding);
+            }
+        });
         for binding in affected {
-            let mut capture = self.pending.remove(&binding).unwrap();
+            let mut capture = self.pending.remove(binding).unwrap();
             self.refresh_capture(&mut capture);
             self.pending.insert(binding, capture);
         }
@@ -1736,44 +1801,31 @@ impl CallableState {
         hoisted: &FxHashMap<IdentifierId, IdentifierId>,
         async_functions: &FxHashSet<IdentifierId>,
         captured_contexts: &Captures,
-        function_returns: &FxHashMap<IdentifierId, ReturnedCallables>,
+        function_returns: &FxHashMap<IdentifierId, Rc<ReturnedCallables>>,
         captured_bindings: &FxHashSet<IdentifierId>,
     ) {
+        let callable = |function: IdentifierId, context_values: ContextValues| {
+            let returned = function_returns.get(&function).cloned().unwrap_or_default();
+            Callable {
+                is_async: async_functions.contains(&function),
+                generator: returned.generator,
+                context_values,
+                returned,
+                bound_arguments: Arguments::default(),
+            }
+        };
         let id = instruction.lvalue.identifier;
         match &instruction.value {
             InstructionValue::FunctionExpression { .. } | InstructionValue::ObjectMethod { .. } => {
                 self.allocate(id);
                 let mut contexts = self.context_values.clone();
                 for &capture in captured_contexts.get(&id).into_iter().flatten() {
-                    contexts.entry(capture).or_insert_with(|| FxHashSet::from_iter([capture]));
+                    contexts
+                        .get_or_insert_with(capture, || Rc::new(FxHashSet::from_iter([capture])));
                 }
-                self.values.get_mut(&id).unwrap().contexts.insert(
-                    id,
-                    Callable {
-                        is_async: async_functions.contains(&id),
-                        generator: function_returns
-                            .get(&id)
-                            .is_some_and(|summary| summary.generator),
-                        deferred_captures: function_returns
-                            .get(&id)
-                            .map_or_default(|summary| summary.deferred_captures.clone()),
-                        context_values: Rc::new(contexts),
-                        returned: function_returns.get(&id).cloned().map(Rc::new),
-                        snapshot_captures: function_returns
-                            .get(&id)
-                            .map_or_default(|summary| summary.snapshot_captures.clone()),
-                        bound_arguments: Arguments::default(),
-                        eager_captures: function_returns
-                            .get(&id)
-                            .map_or_default(|summary| summary.eager_captures.clone()),
-                        capture_reads: function_returns
-                            .get(&id)
-                            .map_or_default(|summary| summary.capture_reads.clone()),
-                        capture_members: function_returns
-                            .get(&id)
-                            .map_or_default(|summary| summary.capture_members.clone()),
-                    },
-                );
+                Rc::make_mut(self.values.get_mut(id).unwrap())
+                    .contexts
+                    .insert(id, callable(id, contexts));
             }
             InstructionValue::Primitive { value, .. } => {
                 let key = match value {
@@ -1787,9 +1839,9 @@ impl CallableState {
                 if let Some(key) = key {
                     self.keys.insert(id, key);
                 } else {
-                    self.keys.remove(&id);
+                    self.keys.remove(id);
                 }
-                self.values.insert(id, Values::default());
+                self.values.insert(id, Rc::new(Values::default()));
             }
             InstructionValue::LoadLocal { place, .. }
             | InstructionValue::LoadContext { place, .. } => self.copy(place.identifier, id),
@@ -1815,38 +1867,12 @@ impl CallableState {
                     && let Some(value) = hoisted.get(&lvalue.place.identifier)
                 {
                     let mut values = Values::single(*value);
-                    values.contexts.insert(
-                        *value,
-                        Callable {
-                            is_async: async_functions.contains(value),
-                            generator: function_returns
-                                .get(value)
-                                .is_some_and(|summary| summary.generator),
-                            deferred_captures: function_returns
-                                .get(value)
-                                .map_or_default(|summary| summary.deferred_captures.clone()),
-                            context_values: Rc::new(self.context_values.clone()),
-                            returned: function_returns.get(value).cloned().map(Rc::new),
-                            snapshot_captures: function_returns
-                                .get(value)
-                                .map_or_default(|summary| summary.snapshot_captures.clone()),
-                            bound_arguments: Arguments::default(),
-                            eager_captures: function_returns
-                                .get(value)
-                                .map_or_default(|summary| summary.eager_captures.clone()),
-                            capture_reads: function_returns
-                                .get(value)
-                                .map_or_default(|summary| summary.capture_reads.clone()),
-                            capture_members: function_returns
-                                .get(value)
-                                .map_or_default(|summary| summary.capture_members.clone()),
-                        },
-                    );
-                    self.values.insert(lvalue.place.identifier, values);
+                    values.contexts.insert(*value, callable(*value, self.context_values.clone()));
+                    self.values.insert(lvalue.place.identifier, Rc::new(values));
                 } else {
-                    self.values.insert(lvalue.place.identifier, Values::default());
+                    self.values.insert(lvalue.place.identifier, Rc::new(Values::default()));
                 }
-                self.keys.remove(&lvalue.place.identifier);
+                self.keys.remove(lvalue.place.identifier);
                 self.update_context(lvalue.place.identifier);
             }
             InstructionValue::ObjectExpression { properties, .. } => {
@@ -1875,7 +1901,7 @@ impl CallableState {
             }
             InstructionValue::ArrayExpression { elements, .. } => {
                 self.allocate(id);
-                self.arrays.insert(id);
+                self.arrays.insert(id, ());
                 let mut contents = Arguments::default();
                 for element in elements {
                     let next = match element {
@@ -1900,14 +1926,14 @@ impl CallableState {
                 if let Some(length) = contents.length {
                     self.array_lengths.insert(id, length);
                 } else {
-                    self.array_lengths.remove(&id);
+                    self.array_lengths.remove(id);
                 }
             }
             InstructionValue::PropertyLoad { object, property, .. } => {
                 self.load(object.identifier, Some(property.to_string()), id)
             }
             InstructionValue::ComputedLoad { object, property, .. } => {
-                self.load(object.identifier, self.keys.get(&property.identifier).cloned(), id)
+                self.load(object.identifier, self.keys.get(property.identifier).cloned(), id)
             }
             InstructionValue::PropertyStore { object, property, value, .. } => self.store(
                 object.identifier,
@@ -1916,7 +1942,7 @@ impl CallableState {
             ),
             InstructionValue::ComputedStore { object, property, value, .. } => self.store(
                 object.identifier,
-                self.keys.get(&property.identifier).cloned(),
+                self.keys.get(property.identifier).cloned(),
                 self.values(value.identifier),
             ),
             InstructionValue::PropertyDelete { object, property, .. } => {
@@ -1924,7 +1950,7 @@ impl CallableState {
             }
             InstructionValue::ComputedDelete { object, property, .. } => self.store(
                 object.identifier,
-                self.keys.get(&property.identifier).cloned(),
+                self.keys.get(property.identifier).cloned(),
                 Values::default(),
             ),
             InstructionValue::Destructure { lvalue, value, .. } => {
@@ -1933,8 +1959,8 @@ impl CallableState {
             }
             InstructionValue::PrefixUpdateContext { lvalue, .. }
             | InstructionValue::PostfixUpdateContext { lvalue, .. } => {
-                self.values.insert(lvalue.identifier, Values::default());
-                self.keys.remove(&lvalue.identifier);
+                self.values.insert(lvalue.identifier, Rc::new(Values::default()));
+                self.keys.remove(lvalue.identifier);
                 self.update_context(lvalue.identifier);
             }
             InstructionValue::CallExpression { .. }
@@ -1955,7 +1981,7 @@ pub(super) fn infer_async_callable_contexts(
     async_functions: &FxHashSet<IdentifierId>,
     captured_contexts: &Captures,
     hoisted: &FxHashMap<IdentifierId, IdentifierId>,
-    function_returns: &FxHashMap<IdentifierId, ReturnedCallables>,
+    function_returns: &FxHashMap<IdentifierId, Rc<ReturnedCallables>>,
     env: &Environment<'_>,
 ) -> AsyncCallables {
     let mut result = AsyncCallables {
@@ -1969,9 +1995,15 @@ pub(super) fn infer_async_callable_contexts(
     let parameters = parameter_bindings(func, env);
     let captured_bindings = captured_contexts.values().flatten().copied().collect();
     let mut states: FxHashMap<BlockId, CallableState> = FxHashMap::default();
+    // Blocks whose incoming state changed since their last visit. Without a loop every
+    // block is visited once.
+    let mut queued: FxHashSet<BlockId> = func.body.blocks.keys().copied().collect();
     loop {
         let mut changed = false;
         for (&block_id, block) in &func.body.blocks {
+            if !queued.remove(&block_id) {
+                continue;
+            }
             let mut predecessors =
                 block.preds.iter().filter_map(|predecessor| states.get(predecessor));
             let mut state = predecessors.next().cloned().unwrap_or_else(|| {
@@ -1983,10 +2015,11 @@ pub(super) fn infer_async_callable_contexts(
                     }))
                 {
                     state.allocate(place.identifier);
-                    state.projections.entry(place.identifier).or_default();
-                    state
-                        .context_values
-                        .insert(place.identifier, FxHashSet::from_iter([place.identifier]));
+                    state.projections.get_or_insert_with(place.identifier, FxHashSet::default);
+                    state.context_values.insert(
+                        place.identifier,
+                        Rc::new(FxHashSet::from_iter([place.identifier])),
+                    );
                 }
                 state
             });
@@ -1999,16 +2032,16 @@ pub(super) fn infer_async_callable_contexts(
                 for (predecessor, operand) in &phi.operands {
                     if let Some(predecessor) = states.get(predecessor) {
                         values.extend(&predecessor.values(operand.identifier));
-                        keys.push(predecessor.keys.get(&operand.identifier));
+                        keys.push(predecessor.keys.get(operand.identifier));
                     }
                 }
-                state.values.insert(phi.place.identifier, values);
+                state.values.insert(phi.place.identifier, Rc::new(values));
                 if let Some(Some(key)) = keys.first()
                     && keys.iter().all(|other| *other == Some(*key))
                 {
                     state.keys.insert(phi.place.identifier, (*key).clone());
                 } else {
-                    state.keys.remove(&phi.place.identifier);
+                    state.keys.remove(phi.place.identifier);
                 }
             }
             for &instruction_id in &block.instructions {
@@ -2035,14 +2068,10 @@ pub(super) fn infer_async_callable_contexts(
                 ]
                 .into_iter()
                 .filter(|call| {
-                    call.callees.identities.iter().any(|id| state.projections.contains_key(id))
+                    call.callees.identities.iter().any(|id| state.projections.contains_key(*id))
                         || call.callees.contexts.values().any(|callable| {
                             !callable.generator
-                                && (callable.is_async
-                                    || callable
-                                        .returned
-                                        .as_ref()
-                                        .is_some_and(|summary| !summary.calls.is_empty()))
+                                && (callable.is_async || !callable.returned.calls.is_empty())
                         })
                 })
                 .collect();
@@ -2079,8 +2108,15 @@ pub(super) fn infer_async_callable_contexts(
             if matches!(block.terminal, Terminal::Return { .. } | Terminal::Throw { .. }) {
                 result.pending_at_exit.insert(block_id, state.pending_observation());
             }
-            if states.get(&block_id) != Some(&state) {
-                states.insert(block_id, state);
+            let is_changed = match states.entry(block_id) {
+                Entry::Occupied(mut previous) => previous.get_mut().replace(&state),
+                Entry::Vacant(entry) => {
+                    entry.insert(state);
+                    true
+                }
+            };
+            if is_changed {
+                queued.extend(each_terminal_successor(&block.terminal));
                 changed = true;
             }
         }
@@ -2088,12 +2124,16 @@ pub(super) fn infer_async_callable_contexts(
             break;
         }
     }
-    for state in states.values() {
-        for (&identifier, values) in &state.values {
+    // Consecutive states share most of their entries, which only have to be seen once.
+    let mut previous = &SnapshotMap::default();
+    for block_id in func.body.blocks.keys() {
+        let values = &states[block_id].values;
+        values.for_each_new(previous, |identifier, values| {
             if values.contexts.values().any(|callable| callable.is_async) {
                 result.identifiers.insert(identifier);
             }
-        }
+        });
+        previous = values;
     }
     for (&block_id, block) in &func.body.blocks {
         if let Terminal::Return { value, .. } = &block.terminal {
@@ -2123,22 +2163,14 @@ pub(super) fn infer_async_callable_contexts(
         .map(|state| &state.deferred_calls)
         .chain(function_returns.values().map(|summary| &summary.deferred_calls))
     {
-        for (&id, call) in calls {
-            if let Some(into) = result.returned.deferred_calls.get_mut(&id) {
-                into.merge(call);
-            } else {
-                result.returned.deferred_calls.insert(id, call.clone());
-            }
-        }
+        merge_deferred_calls(&mut result.returned.deferred_calls, calls);
     }
     for projections in states
         .values()
         .map(|state| &state.projections)
         .chain(function_returns.values().map(|summary| &summary.projections))
     {
-        for (&id, sources) in projections {
-            result.returned.projections.entry(id).or_default().extend(sources.iter().cloned());
-        }
+        result.returned.projections.merge(projections, merge_sets);
     }
     result
 }

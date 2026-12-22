@@ -6,6 +6,7 @@
  */
 
 use std::collections::VecDeque;
+use std::rc::Rc;
 
 use rustc_hash::{FxHashMap, FxHashSet};
 
@@ -13,19 +14,21 @@ use oxc_diagnostics::OxcDiagnostic;
 use oxc_index::IndexSlice;
 use smallvec::smallvec;
 
-use super::async_callable_contexts::{ReturnedCallables, infer_async_callable_contexts};
+use super::async_callable_contexts::{
+    ContextValues, ReturnedCallables, infer_async_callable_contexts, merge_context_values,
+};
 use crate::diagnostics;
 use crate::react_compiler_hir::environment::Environment;
 use crate::react_compiler_hir::type_config::AliasingEffectConfig;
 use crate::react_compiler_hir::visitors::{
     PlaceList, each_instruction_lvalue_ids, each_instruction_value_operand, each_terminal_operand,
+    each_terminal_successor,
 };
 use crate::react_compiler_hir::{
     BlockId, Effect, FunctionId, HirFunction, Identifier, IdentifierId, IdentifierName,
     InstructionId, InstructionKind, InstructionValue, ParamPattern, Place, Terminal,
 };
 
-type ContextValues = FxHashMap<IdentifierId, FxHashSet<IdentifierId>>;
 type CapturedContexts = FxHashMap<IdentifierId, FxHashSet<IdentifierId>>;
 type HoistedFunctionValues = FxHashMap<IdentifierId, IdentifierId>;
 type CorrelatedValues = FxHashMap<IdentifierId, Vec<(Option<BlockId>, IdentifierId)>>;
@@ -43,7 +46,7 @@ struct ReassignmentResult {
     returned: Option<Place>,
     returned_contexts: FxHashSet<IdentifierId>,
     returned_context_loads: FxHashSet<IdentifierId>,
-    returned_callables: ReturnedCallables,
+    returned_callables: Rc<ReturnedCallables>,
 }
 
 /// Validates that local variables cannot be reassigned after render.
@@ -311,7 +314,7 @@ fn insert_context_value(
     context_identifier: IdentifierId,
     value: IdentifierId,
 ) {
-    context_values.entry(context_identifier).or_default().insert(value);
+    Rc::make_mut(context_values.get_or_insert_with(context_identifier, Rc::default)).insert(value);
 }
 
 fn replace_context_value(
@@ -321,11 +324,11 @@ fn replace_context_value(
 ) {
     let mut values = FxHashSet::default();
     values.insert(value);
-    context_values.insert(context_identifier, values);
+    context_values.insert(context_identifier, Rc::new(values));
 }
 
 fn clear_context_value(context_values: &mut ContextValues, context_identifier: IdentifierId) {
-    context_values.insert(context_identifier, FxHashSet::default());
+    context_values.insert(context_identifier, Rc::default());
 }
 
 fn replace_correlated_value(
@@ -343,20 +346,14 @@ fn clear_correlated_value(
     correlated_values.insert(context_identifier, Vec::new());
 }
 
-fn merge_context_values(target: &mut ContextValues, source: &ContextValues) {
-    for (&context_identifier, values) in source {
-        target.entry(context_identifier).or_default().extend(values);
-    }
-}
-
 fn connect_context_value(
     context_values: &ContextValues,
     context_identifier: IdentifierId,
     target: IdentifierId,
     propagation_edges: &mut FxHashMap<IdentifierId, Vec<IdentifierId>>,
 ) {
-    if let Some(values) = context_values.get(&context_identifier) {
-        for &value in values {
+    if let Some(values) = context_values.get(context_identifier) {
+        for &value in values.iter() {
             propagation_edges.entry(value).or_default().push(target);
         }
     } else {
@@ -395,7 +392,7 @@ fn find_reassignment_for_operand(
         }
         sources.captured_contexts.get(&identifier).and_then(|contexts| {
             contexts.iter().find_map(|&context_identifier| {
-                if let Some(values) = context_values.get(&context_identifier) {
+                if let Some(values) = context_values.get(context_identifier) {
                     values.iter().find_map(|&value| {
                         visit_value(value, context_values, context_block, sources, visited)
                     })
@@ -413,7 +410,7 @@ fn find_reassignment_for_operand(
         captured_contexts,
         correlated_values,
     };
-    if let Some(values) = context_values.get(&identifier) {
+    if let Some(values) = context_values.get(identifier) {
         values
             .iter()
             .find_map(|&value| visit_value(value, context_values, None, &sources, &mut visited))
@@ -508,33 +505,29 @@ fn context_values_at_block_entry(
     values
 }
 
+/// The values that `context_identifier` can have at the start of a block, each with
+/// the predecessor it comes from.
 fn correlated_context_values_at_block_entry(
     func: &HirFunction,
     block_id: BlockId,
+    context_identifier: IdentifierId,
     initial: &ContextValues,
     values_by_block: &FxHashMap<BlockId, ContextValues>,
-) -> CorrelatedValues {
-    let block = &func.body.blocks[&block_id];
-    let mut sources = CorrelatedValues::default();
-    if block_id == func.body.entry {
-        for (&context_identifier, values) in initial {
-            sources
-                .entry(context_identifier)
-                .or_default()
-                .extend(values.iter().map(|&value| (None, value)));
-        }
+) -> Option<Vec<(Option<BlockId>, IdentifierId)>> {
+    let mut sources: Option<Vec<_>> = None;
+    if block_id == func.body.entry
+        && let Some(values) = initial.get(context_identifier)
+    {
+        sources.get_or_insert_default().extend(values.iter().map(|&value| (None, value)));
     }
-    for predecessor in &block.preds {
-        if let Some(predecessor_values) = values_by_block.get(predecessor) {
-            for (&context_identifier, values) in predecessor_values {
-                let context_sources = sources.entry(context_identifier).or_default();
-                for &value in values {
-                    let source = (Some(*predecessor), value);
-                    if !context_sources.contains(&source) {
-                        context_sources.push(source);
-                    }
-                }
-            }
+    for predecessor in &func.body.blocks[&block_id].preds {
+        if let Some(values) = values_by_block
+            .get(predecessor)
+            .and_then(|predecessor_values| predecessor_values.get(context_identifier))
+        {
+            sources
+                .get_or_insert_default()
+                .extend(values.iter().map(|&value| (Some(*predecessor), value)));
         }
     }
     sources
@@ -577,7 +570,7 @@ fn update_context_values(
         | InstructionValue::PrefixUpdateContext { lvalue, .. } => (lvalue.identifier, None),
         _ => return,
     };
-    if only_tracked && !values.contains_key(&identifier) {
+    if only_tracked && !values.contains_key(identifier) {
         return;
     }
     if let Some(replacement) = replacement {
@@ -660,9 +653,13 @@ fn infer_context_values_by_block(
     }
 
     let mut values_by_block: FxHashMap<BlockId, ContextValues> = FxHashMap::default();
+    let mut queued: FxHashSet<BlockId> = func.body.blocks.keys().copied().collect();
     loop {
         let mut changed = false;
         for (&block_id, block) in &func.body.blocks {
+            if !queued.remove(&block_id) {
+                continue;
+            }
             let mut values =
                 context_values_at_block_entry(func, block_id, &initial, &values_by_block);
             for &instruction_id in &block.instructions {
@@ -671,6 +668,7 @@ fn infer_context_values_by_block(
             }
             if values_by_block.get(&block_id) != Some(&values) {
                 values_by_block.insert(block_id, values);
+                queued.extend(each_terminal_successor(&block.terminal));
                 changed = true;
             }
         }
@@ -726,12 +724,8 @@ fn get_context_reassignment(
             &initial_context_values,
             &context_values_by_block,
         );
-        let mut correlated_context_values = correlated_context_values_at_block_entry(
-            func,
-            block_id,
-            &initial_context_values,
-            &context_values_by_block,
-        );
+        // Bindings stored in this block. The others still have their values from its entry.
+        let mut correlated_context_values = CorrelatedValues::default();
         for phi in &block.phis {
             correlated_values.insert(
                 phi.place.identifier,
@@ -769,7 +763,7 @@ fn get_context_reassignment(
                         diagnostics,
                     );
                     if inner_function.generator {
-                        reassignment.returned_callables.generator_reassignment =
+                        Rc::make_mut(&mut reassignment.returned_callables).generator_reassignment =
                             reassignment.reassignment.map(|place| (place.identifier, place.span));
                     }
                     nested_reassignments
@@ -833,6 +827,15 @@ fn get_context_reassignment(
                         correlated_context_values
                             .get(&place.identifier)
                             .cloned()
+                            .or_else(|| {
+                                correlated_context_values_at_block_entry(
+                                    func,
+                                    block_id,
+                                    place.identifier,
+                                    &initial_context_values,
+                                    &context_values_by_block,
+                                )
+                            })
                             .unwrap_or_else(|| vec![(None, place.identifier)]),
                     );
                     connect_context_value(
@@ -1028,7 +1031,7 @@ fn get_context_reassignment(
     // With the complete fixed-point map, validate uses in source CFG order so
     // diagnostics retain their existing ordering.
     let mut result = ReassignmentResult {
-        returned_callables: async_callables.returned,
+        returned_callables: Rc::new(async_callables.returned),
         ..ReassignmentResult::default()
     };
     for (&block_id, block) in &func.body.blocks {
@@ -1050,9 +1053,8 @@ fn get_context_reassignment(
                 | InstructionValue::ObjectMethod { .. } => {
                     let (reassignment, inner_is_async) = nested_reassignments
                         .get(&instr.lvalue.identifier)
-                        .cloned()
                         .expect("nested function was analyzed during graph construction");
-                    if inner_is_async
+                    if *inner_is_async
                         && !reassignment.returned_callables.generator
                         && let Some(reassignment_place) = reassignment.reassignment
                     {

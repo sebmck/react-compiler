@@ -4,10 +4,12 @@ use rustc_hash::FxBuildHasher;
 pub mod dense;
 pub mod disjoint_set;
 pub mod ordered_map;
+pub mod snapshot_map;
 
 pub use dense::DenseBitSet;
 pub use disjoint_set::DisjointSet;
 pub use ordered_map::OrderedMap;
+pub use snapshot_map::SnapshotMap;
 
 /// `IndexMap` keyed with the fast `FxHasher` (rustc-hash) instead of the default SipHash.
 pub type FxIndexMap<K, V> = IndexMap<K, V, FxBuildHasher>;

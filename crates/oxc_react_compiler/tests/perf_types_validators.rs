@@ -201,3 +201,43 @@ fn perf_deep_ternary_linear_type_inference_scaling() {
         tern_120.heap_bytes,
     );
 }
+
+/// Component with `count` event handlers. They close over variables assigned in branches
+/// and reassign one of their own from a callback, which is what
+/// `validate_locals_not_reassigned_after_render` follows.
+fn gen_handlers(count: usize) -> String {
+    let mut s = String::from("export function Handlers(props: any) {\n");
+    for i in 0..count {
+        let _ = writeln!(s, "  let c{i} = props.a{i};\n  if (props.b{i}) {{ c{i} = props.d{i}; }}");
+        let _ = writeln!(
+            s,
+            "  const f{i} = async (items: any) => {{ let n = 0; items.forEach((x: any) => {{ n += x; }}); await props.e{i}(c{i}, n); }};"
+        );
+    }
+    s.push_str("  return <div>");
+    for i in 0..count {
+        let _ = write!(s, "<button onClick={{f{i}}}>{{c{i}}}</button>");
+    }
+    s.push_str("</div>;\n}\n");
+    s
+}
+
+#[test]
+fn perf_reassignment_validation_state_scaling() {
+    let _lock = SERIAL_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
+    let st = SourceType::tsx().with_module(true);
+
+    let small = measure_compile(&gen_handlers(15), st, PluginOptions::default());
+    let large = measure_compile(&gen_handlers(60), st, PluginOptions::default());
+    let ops_ratio = ratio(large.heap_ops, small.heap_ops);
+    let bytes_ratio = ratio(large.heap_bytes, small.heap_bytes);
+
+    assert!(
+        ops_ratio < 9.0 && bytes_ratio < 9.0,
+        "reassignment validation 15 -> 60 handlers (4x) scaling exceeded bound: {ops_ratio:.2}x heap ops ({} -> {}), {bytes_ratio:.2}x heap bytes ({} -> {}); expected < 9.0x for both",
+        small.heap_ops,
+        large.heap_ops,
+        small.heap_bytes,
+        large.heap_bytes,
+    );
+}
