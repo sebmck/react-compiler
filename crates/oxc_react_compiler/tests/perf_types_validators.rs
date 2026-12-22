@@ -202,6 +202,21 @@ fn perf_deep_ternary_linear_type_inference_scaling() {
     );
 }
 
+/// Component with `count` branches and no functions, so only passes that keep a state
+/// per basic block grow with it.
+fn gen_branches(count: usize) -> String {
+    let mut s = String::from("export function Branches(props: any) {\n");
+    for i in 0..count {
+        let _ = writeln!(s, "  const v{i} = props.a{i} ? props.b{i} : props.c{i};");
+    }
+    s.push_str("  return <div>");
+    for i in 0..count {
+        let _ = write!(s, "{{v{i}}}");
+    }
+    s.push_str("</div>;\n}\n");
+    s
+}
+
 /// Component with `count` event handlers. They close over variables assigned in branches
 /// and reassign one of their own from a callback, which is what
 /// `validate_locals_not_reassigned_after_render` follows.
@@ -220,6 +235,23 @@ fn gen_handlers(count: usize) -> String {
     }
     s.push_str("</div>;\n}\n");
     s
+}
+
+#[test]
+fn perf_effect_inference_state_scaling() {
+    let _lock = SERIAL_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
+    let st = SourceType::tsx().with_module(true);
+
+    let small = measure_compile(&gen_branches(50), st, PluginOptions::default());
+    let large = measure_compile(&gen_branches(200), st, PluginOptions::default());
+    let bytes_ratio = ratio(large.heap_bytes, small.heap_bytes);
+
+    assert!(
+        bytes_ratio < 5.0,
+        "effect inference 50 -> 200 branches (4x) heap-bytes scaling exceeded linear bound: {bytes_ratio:.2}x ({} -> {} B; expected < 5.0x)",
+        small.heap_bytes,
+        large.heap_bytes,
+    );
 }
 
 #[test]
