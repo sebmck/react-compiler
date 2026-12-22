@@ -193,6 +193,7 @@ Unset environment properties retain the compiler defaults shown here.
 | `enableTransitivelyFreezeFunctionExpressions`   | `boolean`  | `true`      | Treat values captured by functions passed to React as transitively frozen.                                      |
 | `enableFunctionOutlining`                       | `boolean`  | `true`      | Outline anonymous functions that do not capture local variables.                                                |
 | `enableJsxOutlining`                            | `boolean`  | `false`     | Outline nested JSX into separately memoizable components.                                                       |
+| `enableElementTemplates`                        | `boolean`  | `false`     | Experimental. Split returned elements into [templates](#element-templates) and their values.                    |
 | `assertValidMutableRanges`                      | `boolean`  | Unsupported | Accepted for upstream option compatibility but currently has no effect.                                         |
 | `enableCustomTypeDefinitionForReanimated`       | `boolean`  | `false`     | Use React Native Reanimated-aware type definitions.                                                             |
 | `enableTreatRefLikeIdentifiersAsRefs`           | `boolean`  | `true`      | Treat `ref`-like identifiers with a `current` property as React refs.                                           |
@@ -208,6 +209,53 @@ import `react-compiler-runtime`, which must be available to the generated code.
 Callback-valued options such as `logger`, function-valued `sources`, and type
 provider callbacks are not supported by the native binding. `sources` accepts
 an array of filename substrings instead.
+
+### Element templates
+
+`environment.enableElementTemplates` is experimental and off by default. It needs a
+React build that exports `createTemplate` from `react/jsx-runtime`, which no released
+version does.
+
+It splits the elements that a function returns into a template that's created once, and
+the values that can change:
+
+```jsx
+function Row({ id, name }) {
+  return (
+    <li className="row" title={id}>
+      <b>{name}</b>
+    </li>
+  );
+}
+```
+
+```jsx
+import { createTemplate } from "react/jsx-runtime";
+
+const _template = createTemplate(
+  "li",
+  (v, k) => (
+    <li className="row" title={v[0]} key={k}>
+      <b>{v[1]}</b>
+    </li>
+  ),
+  [
+    [[], 2, "li", "title"],
+    [[0, 1], 0, "b", ""],
+  ],
+);
+
+// In Row, inside of its memo block:
+_template(undefined, [id, name]);
+```
+
+React can then copy the DOM nodes and only compare the values. Elements stay as they are
+if they have a `ref`, a spread, a component, a list or another element as a value, or if
+they need special handling, such as inputs, images and SVG.
+
+`element.props` of a template isn't what's in the JSX. If the function that creates an
+element also reads it, it stays a normal element. Code that gets the element from
+somewhere else, such as a parent that reads the props of its children, sees the template.
 
 ## Notes
 

@@ -234,6 +234,7 @@ export interface ReactCompilerEnvironmentOptions {
   enableTransitivelyFreezeFunctionExpressions?: boolean
   enableFunctionOutlining?: boolean
   enableJsxOutlining?: boolean
+  enableElementTemplates?: boolean
   assertValidMutableRanges?: boolean
   enableCustomTypeDefinitionForReanimated?: boolean
   enableTreatRefLikeIdentifiersAsRefs?: boolean
