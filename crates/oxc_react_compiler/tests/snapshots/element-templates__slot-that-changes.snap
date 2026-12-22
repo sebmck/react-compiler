@@ -1,0 +1,133 @@
+---
+source: crates/oxc_react_compiler/tests/snapshot.rs
+input_file: crates/oxc_react_compiler/fixtures/element-templates/slot-that-changes.jsx
+---
+import { c as _c } from "react/compiler-runtime";
+import { createTemplate } from "react/jsx-runtime";
+// @enableElementTemplates @compilationMode:"infer"
+import { useEffect } from "react";
+const _template = /* @__PURE__ */ createTemplate("div", (v, k) => <div key={k}><b>{v[0]}</b>{v[1]}<i title={v[2]}>{v[3]}</i><p>{v[4]}</p></div>, [
+	[
+		[0, 0],
+		0,
+		"b",
+		""
+	],
+	[
+		[],
+		4,
+		"div",
+		1
+	],
+	[
+		[-2, 0],
+		2,
+		"i",
+		"title"
+	],
+	[
+		[-2, 0],
+		0,
+		"i",
+		""
+	],
+	[
+		[-1, 0],
+		4,
+		"p",
+		0
+	]
+]);
+function Item(t0) {
+	const $ = _c(5);
+	const { name } = t0;
+	let t1;
+	let t2;
+	if ($[0] !== name) {
+		t1 = () => {
+			console.log(`mount ${name}`);
+			return () => console.log(`unmount ${name}`);
+		};
+		t2 = [name];
+		$[0] = name;
+		$[1] = t1;
+		$[2] = t2;
+	} else {
+		t1 = $[1];
+		t2 = $[2];
+	}
+	useEffect(t1, t2);
+	let t3;
+	if ($[3] !== name) {
+		t3 = <u>{name}</u>;
+		$[3] = name;
+		$[4] = t3;
+	} else {
+		t3 = $[4];
+	}
+	return t3;
+}
+// The nodes after the slot have to stay the last ones, whatever is in it.
+function Component(t0) {
+	const $ = _c(3);
+	const { children, name } = t0;
+	let t1;
+	if ($[0] !== children || $[1] !== name) {
+		t1 = _template(undefined, [
+			name,
+			children,
+			name,
+			name,
+			<>{children}{name}</>
+		]);
+		$[0] = children;
+		$[1] = name;
+		$[2] = t1;
+	} else {
+		t1 = $[2];
+	}
+	return t1;
+}
+const values = {
+	nothing: null,
+	text: "text",
+	number: 0,
+	element: <Item name="one" />,
+	list: [
+		<Item key="a" name="a" />,
+		"between",
+		<Item key="b" name="b" />
+	],
+	reordered: [<Item key="b" name="b" />, <Item key="a" name="a" />],
+	empty: []
+};
+function Example(t0) {
+	const $ = _c(3);
+	const { value, name } = t0;
+	const t1 = values[value];
+	let t2;
+	if ($[0] !== name || $[1] !== t1) {
+		t2 = <Component name={name}>{t1}</Component>;
+		$[0] = name;
+		$[1] = t1;
+		$[2] = t2;
+	} else {
+		t2 = $[2];
+	}
+	return t2;
+}
+const all = Object.keys(values);
+export const FIXTURE_ENTRYPOINT = {
+	fn: Example,
+	params: [{
+		value: "nothing",
+		name: "x"
+	}],
+	sequentialRenders: all.flatMap((from) => all.flatMap((to) => [{
+		value: from,
+		name: "x"
+	}, {
+		value: to,
+		name: "y"
+	}]))
+};

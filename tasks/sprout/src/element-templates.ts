@@ -73,10 +73,13 @@ function checkSlot(
   if (parent.type !== type) fail(`the parent is ${String(parent.type)}`);
   const all = parent.props["children"];
   const children = Array.isArray(all) && !Object.is(all, value) ? all : [all];
-  const index = children.findIndex((child) => Object.is(child, value));
-  if (index === -1) fail("the parent doesn't have the value");
-  const before = children.slice(0, index).filter(hasNode).length;
-  if (before !== position) fail(`there are ${before} nodes before it`);
+  // The same value can also be somewhere else, such as a `null` that's always there.
+  const positions = children.flatMap((child, i) =>
+    Object.is(child, value) ? [children.slice(0, i).filter(hasNode).length] : [],
+  );
+  if (!positions.includes(position as number)) {
+    fail(`the value is after ${positions.join(" or ") || "no"} nodes`);
+  }
 }
 
 export function createTemplate(
