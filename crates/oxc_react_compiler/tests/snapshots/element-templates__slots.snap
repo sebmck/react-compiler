@@ -2,8 +2,7 @@
 source: crates/oxc_react_compiler/tests/snapshot.rs
 input_file: crates/oxc_react_compiler/fixtures/element-templates/slots.jsx
 ---
-import { c as _c } from "react/compiler-runtime";
-import { createTemplate } from "react/jsx-runtime";
+import { c as _c, createTemplate } from "react/compiler-runtime";
 const _template2 = /* @__PURE__ */ createTemplate("section", (v, k) => <section key={k}><h1>{v[0]}</h1><ul className={v[1]}>{v[2]}</ul></section>, [
 	[
 		[0, 2],

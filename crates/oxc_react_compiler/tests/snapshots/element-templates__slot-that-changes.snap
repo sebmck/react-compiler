@@ -2,8 +2,7 @@
 source: crates/oxc_react_compiler/tests/snapshot.rs
 input_file: crates/oxc_react_compiler/fixtures/element-templates/slot-that-changes.jsx
 ---
-import { c as _c } from "react/compiler-runtime";
-import { createTemplate } from "react/jsx-runtime";
+import { c as _c, createTemplate } from "react/compiler-runtime";
 // @enableElementTemplates @compilationMode:"infer"
 import { useEffect } from "react";
 const _template = /* @__PURE__ */ createTemplate("div", (v, k) => <div key={k}><b>{v[0]}</b>{v[1]}<i title={v[2]}>{v[3]}</i><p>{v[4]}</p></div>, [

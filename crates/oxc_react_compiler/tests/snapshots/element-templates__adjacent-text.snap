@@ -2,8 +2,7 @@
 source: crates/oxc_react_compiler/tests/snapshot.rs
 input_file: crates/oxc_react_compiler/fixtures/element-templates/adjacent-text.jsx
 ---
-import { c as _c } from "react/compiler-runtime";
-import { createTemplate } from "react/jsx-runtime";
+import { c as _c, createTemplate } from "react/compiler-runtime";
 const _template = /* @__PURE__ */ createTemplate("p", (v, k) => <p key={k}>one{"two"} three <b>a{"b"}{v[0]}</b>{v[1]}</p>, [[
 	[
 		3,
