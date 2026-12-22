@@ -110,7 +110,7 @@ pub struct EnvironmentConfig {
 
     pub enable_function_outlining: bool,
     pub enable_jsx_outlining: bool,
-    /// Split the host elements that a function returns into templates and their values.
+    /// Split host elements that only React gets to see into templates and their values.
     /// Needs a React version with `createTemplate` in `react/jsx-runtime`.
     pub enable_element_templates: bool,
     pub assert_valid_mutable_ranges: bool,

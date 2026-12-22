@@ -1,4 +1,4 @@
-//! Splits the host elements that a function returns into templates and their values.
+//! Splits host elements into templates and their values.
 //!
 //! Unlike the TS implementation, this turns
 //!
@@ -134,13 +134,7 @@ pub fn element_templates<'a>(
     }
 
     let values = FunctionValues::new(func, env);
-    let mut templates = Vec::new();
-    for root in values.returned_elements(func) {
-        let mut builder = TemplateBuilder { func, env, values: &values, holes: Vec::new() };
-        if let Some(template) = builder.build(root) {
-            templates.push((root, template));
-        }
-    }
+    let mut templates = TemplateFinder::new(func, env, &values).find();
     if templates.is_empty() {
         return;
     }
@@ -230,11 +224,31 @@ impl FunctionValues {
             _ => Vec::new(),
         }
     }
+}
 
-    /// The host elements that can only be returned. `element.props` of a template isn't
-    /// what's in the JSX, so nothing else in this function may have the element.
-    fn returned_elements(&self, func: &HirFunction<'_>) -> Vec<InstructionId> {
-        let mut pending: Vec<IdentifierId> = func
+/// Finds the elements that only React gets to see. `element.props` of a template isn't
+/// what's in the JSX, so nothing else may have the element: no other code in this function,
+/// and no component that gets it as a prop.
+struct TemplateFinder<'b, 'a> {
+    func: &'b HirFunction<'a>,
+    env: &'b Environment<'a>,
+    values: &'b FunctionValues,
+    /// Elements with something in them that can't be in a template.
+    unsupported: FxHashSet<InstructionId>,
+}
+
+impl<'b, 'a> TemplateFinder<'b, 'a> {
+    fn new(
+        func: &'b HirFunction<'a>,
+        env: &'b Environment<'a>,
+        values: &'b FunctionValues,
+    ) -> Self {
+        Self { func, env, values, unsupported: FxHashSet::default() }
+    }
+
+    fn find(mut self) -> Vec<(InstructionId, TemplateParts<'a>)> {
+        let mut pending: Vec<IdentifierId> = self
+            .func
             .body
             .blocks
             .values()
@@ -244,23 +258,50 @@ impl FunctionValues {
             })
             .collect();
         let mut seen = FxHashSet::default();
-        let mut elements = Vec::new();
+        let mut templates = Vec::new();
         while let Some(id) = pending.pop() {
-            if !self.is_used_once(id) || !seen.insert(id) {
+            if !self.values.is_used_once(id) || !seen.insert(id) {
                 continue;
             }
-            if let Some(instr) = self.instructions.get(&id)
-                && matches!(
-                    func.instructions[instr.index()].value,
-                    InstructionValue::JsxExpression { tag: JsxTag::Builtin(_), .. }
-                )
-            {
-                elements.push(*instr);
-            } else {
-                pending.extend(self.sources(func, id));
+            let instr = self.values.instructions.get(&id).copied();
+            match instr.map(|instr| &self.func.instructions[instr.index()].value) {
+                Some(InstructionValue::JsxExpression {
+                    tag: JsxTag::Builtin(tag),
+                    children,
+                    ..
+                }) => {
+                    let instr = instr.expect("it has a value");
+                    if let Some(template) = self.build(instr) {
+                        templates.push((instr, template));
+                    } else if !matches!(tag.name.as_str(), "svg" | "math")
+                        && !is_macro_tag_name(&tag.name, self.env)
+                    {
+                        // React only copies nodes that are HTML.
+                        pending.extend(children.iter().flatten().map(|place| place.identifier));
+                    }
+                }
+                Some(InstructionValue::JsxFragment { children, .. }) => {
+                    pending.extend(children.iter().map(|place| place.identifier));
+                }
+                _ => pending.extend(self.values.sources(self.func, id)),
             }
         }
-        elements
+        templates
+    }
+
+    fn build(&mut self, root: InstructionId) -> Option<TemplateParts<'a>> {
+        // What's in it was looked at already, as a part of the element around it.
+        if self.unsupported.contains(&root) {
+            return None;
+        }
+        TemplateBuilder {
+            func: self.func,
+            env: self.env,
+            values: self.values,
+            unsupported: &mut self.unsupported,
+            holes: Vec::new(),
+        }
+        .build(root)
     }
 }
 
@@ -282,6 +323,7 @@ struct TemplateBuilder<'b, 'a> {
     func: &'b HirFunction<'a>,
     env: &'b Environment<'a>,
     values: &'b FunctionValues,
+    unsupported: &'b mut FxHashSet<InstructionId>,
     holes: Vec<PendingHole<'a>>,
 }
 
@@ -369,7 +411,14 @@ impl<'a> TemplateBuilder<'_, 'a> {
         }
 
         let children = match children {
-            Some(children) => Some(self.children(children, path, tag)?),
+            Some(children) => {
+                let children = self.children(children, path, tag);
+                if children.is_none() {
+                    self.unsupported.insert(id);
+                    return None;
+                }
+                children
+            }
             None => None,
         };
         Some(TemplateElement {
