@@ -249,9 +249,13 @@ const _template = createTemplate(
 _template(undefined, [id, name]);
 ```
 
-React can then copy the DOM nodes and only compare the values. Elements stay as they are
-if they have a `ref`, a spread, a component, a list or another element as a value, or if
-they need special handling, such as inputs, images and SVG.
+React can then copy the DOM nodes and only compare the values.
+
+Components, lists and other elements go into a slot of the template, with one slot for
+each element. A slot is `[path, 4, type, position]`: the element that has it, and how many
+nodes there are before it. An element with a `ref`, a spread or a `key`, or one that needs
+special handling, such as inputs, images and SVG, isn't a part of the template around it.
+It's a normal element in a slot.
 
 `element.props` of a template isn't what's in the JSX. So an element stays normal if the
 function that creates it also reads it, or passes it to a component. Code that calls the

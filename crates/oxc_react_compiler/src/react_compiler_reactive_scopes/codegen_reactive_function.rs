@@ -3570,16 +3570,39 @@ fn ox_codegen_template_values<'a>(
 ) -> Result<OxValue<'a>, OxcDiagnostic> {
     let mut key = None;
     let mut values = oxc_allocator::ArenaVec::with_capacity_in(props.len(), &cx.ast);
-    for prop in props {
-        let JsxAttribute::Attribute { name, place, .. } = prop else {
+    let mut places = props.iter().map(|prop| match prop {
+        JsxAttribute::Attribute { place, .. } => place,
+        JsxAttribute::SpreadAttribute { .. } => {
             unreachable!("templates have no spread attributes")
-        };
-        let value = ox_codegen_place_to_expression(cx, place)?;
-        if *name == "key" {
-            key = Some(value);
-        } else {
-            values.push(oxc::ArrayExpressionElement::from(value));
         }
+    });
+    let value_count: usize = template.holes.iter().map(|hole| hole.value_count).sum();
+    if props.len() > value_count
+        && let Some(place) = places.next()
+    {
+        key = Some(ox_codegen_place_to_expression(cx, place)?);
+    }
+    for hole in &template.holes {
+        let mut places = places.by_ref().take(hole.value_count);
+        let value = if hole.value_count == 1
+            && let Some(place) = places.next()
+        {
+            ox_codegen_place_to_expression(cx, place)?
+        } else {
+            // Unlike an array, this doesn't need keys.
+            let mut children = oxc_allocator::ArenaVec::new_in(&cx.ast);
+            for place in places {
+                children.push(ox_codegen_jsx_element(cx, place)?);
+            }
+            oxc::Expression::new_jsx_fragment(
+                SPAN,
+                oxc::JSXOpeningFragment::new(SPAN, &cx.ast),
+                children,
+                oxc::JSXClosingFragment::new(SPAN, &cx.ast),
+                &cx.ast,
+            )
+        };
+        values.push(oxc::ArrayExpressionElement::from(value));
     }
     cx.env.used_templates.push(template);
     Ok(OxValue::Expression(ox_codegen_template_element(

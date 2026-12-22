@@ -6,12 +6,13 @@
 
 import type { ReactElement } from "react";
 
-type Hole = [path: number[], kind: 0 | 1 | 2 | 3, type: string, name: string];
+type Hole = [path: number[], kind: 0 | 1 | 2 | 3 | 4, type: string, name: string | number];
 type Element = ReactElement<Record<string, unknown>>;
 
 const TEXT_CONTENT = 0;
 const TEXT_NODE = 1;
 const HANDLER = 3;
+const SLOT = 4;
 
 function canFillHole(kind: number, value: unknown): boolean {
   switch (kind) {
@@ -25,11 +26,14 @@ function canFillHole(kind: number, value: unknown): boolean {
   }
 }
 
-/** The children that have a DOM node. */
+function hasNode(child: unknown): boolean {
+  return child != null && typeof child !== "boolean" && child !== "";
+}
+
+/** The children that have a DOM node. What's in a slot counts as one. */
 function childNodes(element: Element): unknown[] {
-  return [element.props["children"]]
-    .flat()
-    .filter((child) => child != null && typeof child !== "boolean" && child !== "");
+  const children = element.props["children"];
+  return (Array.isArray(children) ? children : [children]).filter(hasNode);
 }
 
 function checkHole(root: Element, [path, kind, type, name]: Hole, value: unknown): void {
@@ -41,14 +45,38 @@ function checkHole(root: Element, [path, kind, type, name]: Hole, value: unknown
   for (let i = 0; i < path.length; i += 2) {
     parent = node as Element;
     const nodes = childNodes(parent);
-    if (nodes.length !== path[i + 1]) fail(`there are ${nodes.length} nodes`);
-    node = nodes[path[i]!];
+    const count = path[i + 1]!;
+    const position = path[i]!;
+    // There's a slot on this level if the count is 0.
+    if (count !== 0 && nodes.length !== count) fail(`there are ${nodes.length} nodes`);
+    if (count !== 0 && position < 0) fail("only a level with a slot can count from the end");
+    node = nodes.at(position);
+  }
+  if (kind === SLOT) {
+    checkSlot(node as Element, type, name, value, fail);
+    return;
   }
   const element = (kind === TEXT_NODE ? parent : node) as Element;
   if (element.type !== type) fail(`the element is ${String(element.type)}`);
   const found =
     kind === TEXT_NODE ? node : element.props[kind === TEXT_CONTENT ? "children" : name];
   if (!Object.is(found, value)) fail(`it has ${String(found)} and not ${String(value)}`);
+}
+
+function checkSlot(
+  parent: Element,
+  type: string,
+  position: string | number,
+  value: unknown,
+  fail: (reason: string) => void,
+): void {
+  if (parent.type !== type) fail(`the parent is ${String(parent.type)}`);
+  const all = parent.props["children"];
+  const children = Array.isArray(all) && !Object.is(all, value) ? all : [all];
+  const index = children.findIndex((child) => Object.is(child, value));
+  if (index === -1) fail("the parent doesn't have the value");
+  const before = children.slice(0, index).filter(hasNode).length;
+  if (before !== position) fail(`there are ${before} nodes before it`);
 }
 
 export function createTemplate(

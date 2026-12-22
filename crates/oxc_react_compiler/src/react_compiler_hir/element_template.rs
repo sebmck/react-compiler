@@ -51,15 +51,19 @@ pub struct TemplateHole<'a> {
     /// The way from the root to the node, one step for each level.
     pub path: ArenaVec<'a, TemplatePathStep>,
     pub kind: TemplateHoleKind<'a>,
-    /// The tag of the element that has the attribute or the text.
+    /// The tag of the element that has the attribute, the text or the slot.
     pub tag: Ident<'a>,
+    /// How many of the values belong to this hole. Only a slot can have more than one.
+    pub value_count: usize,
 }
 
 #[derive(Debug, Clone, Copy)]
 pub struct TemplatePathStep {
-    pub position: u32,
-    /// How many nodes there are on this level.
-    pub node_count: u32,
+    /// Nodes after a slot are counted from the end: -1 is the last one.
+    pub position: i32,
+    /// How many nodes there are on this level. `None` if one of them is a slot, which can
+    /// have any number of nodes.
+    pub node_count: Option<i32>,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -70,4 +74,9 @@ pub enum TemplateHoleKind<'a> {
     TextNode,
     Attribute(Ident<'a>),
     EventHandler(Ident<'a>),
+    /// Any other children, such as components and lists. An element has at most one slot.
+    Slot {
+        /// How many nodes there are before it.
+        position: i32,
+    },
 }

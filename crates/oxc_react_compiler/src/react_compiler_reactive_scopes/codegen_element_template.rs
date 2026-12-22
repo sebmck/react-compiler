@@ -6,8 +6,11 @@
 //! ```
 //!
 //! A hole is `[path, kind, type, name]`. The path has two numbers for each level: the
-//! position of the node, and how many nodes there are. The result is a function that
-//! creates an element from a key and the values of the holes.
+//! position of the node, and how many nodes there are. On a level with a slot, that's 0
+//! and the nodes after the slot have negative positions, counted from the end. For a slot,
+//! the path is the one of its parent, and it has the number of nodes before it instead of
+//! a name. The result is a function that creates an element from a key and the values of
+//! the holes.
 
 use oxc_allocator::{ArenaBox, ArenaVec};
 use oxc_ast::ast as oxc;
@@ -18,10 +21,10 @@ use oxc_str::Ident;
 use super::codegen_reactive_function::{
     ox_codegen_primitive_value, ox_number, ox_str, ox_string_requires_expr_container,
 };
-use crate::react_compiler_hir::PrimitiveValue;
 use crate::react_compiler_hir::element_template::{
     ElementTemplate, TemplateChild, TemplateElement, TemplateHole, TemplateHoleKind, TemplateValue,
 };
+use crate::react_compiler_hir::{FloatValue, PrimitiveValue};
 
 /// The function of the runtime, and where it's from.
 pub const CREATE_TEMPLATE_MODULE: &str = "react/jsx-runtime";
@@ -123,16 +126,17 @@ pub fn ox_codegen_template_declaration<'a>(
 
 fn hole<'a>(ast: &AstBuilder<'a>, hole: &TemplateHole<'a>) -> oxc::Expression<'a> {
     let (kind, name) = match hole.kind {
-        TemplateHoleKind::TextContent => (0.0, ""),
-        TemplateHoleKind::TextNode => (1.0, ""),
-        TemplateHoleKind::Attribute(name) => (2.0, name.as_str()),
-        TemplateHoleKind::EventHandler(name) => (3.0, name.as_str()),
+        TemplateHoleKind::TextContent => (0, string(ast, "")),
+        TemplateHoleKind::TextNode => (1, string(ast, "")),
+        TemplateHoleKind::Attribute(name) => (2, string(ast, &name)),
+        TemplateHoleKind::EventHandler(name) => (3, string(ast, &name)),
+        TemplateHoleKind::Slot { position } => (4, integer(ast, position)),
     };
     let path = ArenaVec::from_iter_in(
         hole.path
             .iter()
-            .flat_map(|step| [step.position, step.node_count])
-            .map(|number| oxc::ArrayExpressionElement::from(ox_number(ast, number.into(), SPAN))),
+            .flat_map(|step| [step.position, step.node_count.unwrap_or(0)])
+            .map(|number| oxc::ArrayExpressionElement::from(integer(ast, number))),
         ast,
     );
     oxc::Expression::new_array_expression(
@@ -141,12 +145,16 @@ fn hole<'a>(ast: &AstBuilder<'a>, hole: &TemplateHole<'a>) -> oxc::Expression<'a
             oxc::ArrayExpressionElement::from(oxc::Expression::new_array_expression(
                 SPAN, path, ast,
             )),
-            oxc::ArrayExpressionElement::from(ox_number(ast, kind, SPAN)),
+            oxc::ArrayExpressionElement::from(integer(ast, kind)),
             oxc::ArrayExpressionElement::from(string(ast, &hole.tag)),
-            oxc::ArrayExpressionElement::from(string(ast, name)),
+            oxc::ArrayExpressionElement::from(name),
         ],
         ast,
     )
+}
+
+fn integer<'a>(ast: &AstBuilder<'a>, value: i32) -> oxc::Expression<'a> {
+    ox_codegen_primitive_value(ast, &PrimitiveValue::Number(FloatValue::new(value.into())), SPAN)
 }
 
 fn string<'a>(ast: &AstBuilder<'a>, value: &str) -> oxc::Expression<'a> {

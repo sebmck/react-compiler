@@ -40,8 +40,8 @@ use crate::react_compiler_hir::visitors::{
     each_instruction_operand_ids, each_terminal_operand_ids,
 };
 use crate::react_compiler_hir::{
-    FunctionId, HirFunction, IdentifierId, InstructionId, InstructionValue, JsxAttribute, JsxTag,
-    Place, PrimitiveValue, Terminal, Type,
+    FunctionId, HirFunction, IdentifierId, IdentifierName, InstructionId, InstructionValue,
+    JsxAttribute, JsxTag, Place, PrimitiveValue, Terminal, Type,
 };
 use crate::react_compiler_ssa::enter_ssa::placeholder_function;
 use crate::scope::ScopeResolver;
@@ -140,7 +140,7 @@ pub fn element_templates<'a>(
     }
     // Names follow the order in the source.
     templates.sort_unstable_by_key(|(root, _)| func.instructions[root.index()].id);
-    for (root, TemplateParts { element, holes, attributes }) in templates {
+    for (root, TemplateParts { element, holes, attributes, .. }) in templates {
         let name = env.generate_globally_unique_identifier_name(Some("template"), Some(scope));
         let template: &'a ElementTemplate<'a> = env.allocator.alloc(ElementTemplate {
             name,
@@ -272,6 +272,7 @@ impl<'b, 'a> TemplateFinder<'b, 'a> {
                 }) => {
                     let instr = instr.expect("it has a value");
                     if let Some(template) = self.build(instr) {
+                        pending.extend(template.slotted.iter().copied());
                         templates.push((instr, template));
                     } else if !matches!(tag.name.as_str(), "svg" | "math")
                         && !is_macro_tag_name(&tag.name, self.env)
@@ -310,10 +311,12 @@ struct TemplateParts<'a> {
     holes: Vec<TemplateHole<'a>>,
     /// The key if there is one, and the values of the holes.
     attributes: Vec<JsxAttribute<'a>>,
+    /// The values in slots. Only React gets to see them, so they can be templates too.
+    slotted: Vec<IdentifierId>,
 }
 
 struct PendingHole<'a> {
-    value: JsxAttribute<'a>,
+    values: Vec<JsxAttribute<'a>>,
     path: Vec<TemplatePathStep>,
     kind: TemplateHoleKind<'a>,
     tag: Ident<'a>,
@@ -340,15 +343,24 @@ impl<'a> TemplateBuilder<'_, 'a> {
         }
         let mut holes = Vec::with_capacity(self.holes.len());
         let mut attributes: Vec<JsxAttribute<'a>> = key.into_iter().collect();
+        let mut slotted = Vec::new();
         for hole in self.holes.drain(..) {
-            attributes.push(hole.value);
+            if matches!(hole.kind, TemplateHoleKind::Slot { .. }) {
+                slotted.extend(hole.values.iter().filter_map(|value| match value {
+                    JsxAttribute::Attribute { place, .. } => Some(place.identifier),
+                    JsxAttribute::SpreadAttribute { .. } => None,
+                }));
+            }
+            let value_count = hole.values.len();
+            attributes.extend(hole.values);
             holes.push(TemplateHole {
                 path: ArenaVec::from_iter_in(hole.path, &self.env.allocator),
                 kind: hole.kind,
                 tag: hole.tag,
+                value_count,
             });
         }
-        Some(TemplateParts { element, holes, attributes })
+        Some(TemplateParts { element, holes, attributes, slotted })
     }
 
     /// `key` is only there for the root. Another element with a key can't be in a template.
@@ -428,6 +440,7 @@ impl<'a> TemplateBuilder<'_, 'a> {
         })
     }
 
+    /// Returns `None` if more than one slot would be needed.
     fn children(
         &mut self,
         places: &[Place],
@@ -438,58 +451,102 @@ impl<'a> TemplateBuilder<'_, 'a> {
         let depth = path.len();
         let mut children = ArenaVec::with_capacity_in(places.len(), &self.env.allocator);
         let mut node_count = 0;
+        let mut slot_position = None;
+        // The hole for the value right before this one.
+        let mut previous: Option<usize> = None;
         for place in places {
-            path.push(TemplatePathStep { position: node_count, node_count: 0 });
-            let child = if let Some(value) = self.static_value(place) {
-                match value {
-                    // These don't create a node.
-                    PrimitiveValue::Null
-                    | PrimitiveValue::Undefined
-                    | PrimitiveValue::Boolean(_) => {}
-                    PrimitiveValue::String(text) if text.as_str() == Some("") => {}
-                    PrimitiveValue::String(_)
-                    | PrimitiveValue::Number(_)
-                    | PrimitiveValue::BigInt { .. } => node_count += 1,
+            if let Some(value) = self.static_value(place) {
+                if creates_node(value) {
+                    node_count += 1;
+                    previous = None;
                 }
-                TemplateChild::Value(TemplateValue::Static(value))
-            } else if let Some(element) = self.values.instructions.get(&place.identifier)
-                && self.values.is_used_once(place.identifier)
-                && matches!(
-                    self.func.instructions[element.index()].value,
-                    InstructionValue::JsxExpression { .. }
-                )
-            {
-                node_count += 1;
-                let element = self.element(*element, path, None)?;
-                TemplateChild::Element(ArenaBox::new_in(element, &self.env.allocator))
-            } else if self.is_never_text(place.identifier) {
-                return None;
-            } else {
-                node_count += 1;
-                // The name isn't printed. Passes and codegen only need the value.
-                let value = JsxAttribute::Attribute {
-                    name: Ident::from("children"),
-                    name_span: None,
-                    place: *place,
-                };
-                let hole = if places.len() == 1 {
-                    let path = path[..depth].to_vec();
-                    self.hole(value, path, TemplateHoleKind::TextContent, tag)
-                } else {
-                    self.hole(value, path.clone(), TemplateHoleKind::TextNode, tag)
-                };
-                TemplateChild::Value(hole)
-            };
+                children.push(TemplateChild::Value(TemplateValue::Static(value)));
+                continue;
+            }
+
+            path.push(TemplatePathStep { position: node_count, node_count: None });
+            let element = self.nested_element(place, path);
             path.pop();
-            children.push(child);
+            if let Some(element) = element {
+                node_count += 1;
+                previous = None;
+                children
+                    .push(TemplateChild::Element(ArenaBox::new_in(element, &self.env.allocator)));
+                continue;
+            }
+
+            // The name isn't printed. Passes and codegen only need the value.
+            let value = JsxAttribute::Attribute {
+                name: Ident::from("children"),
+                name_span: None,
+                place: *place,
+            };
+            let needs_slot = self.needs_slot(place.identifier);
+            if let Some(index) = previous {
+                let hole = &mut self.holes[index];
+                let is_slot = matches!(hole.kind, TemplateHoleKind::Slot { .. });
+                if is_slot || needs_slot {
+                    // Values next to a slot are a part of it, because the server can't
+                    // tell apart where one text ends and the next one starts.
+                    if !is_slot {
+                        if slot_position.is_some() {
+                            return None;
+                        }
+                        node_count -= 1;
+                        slot_position = Some(node_count);
+                        hole.kind = TemplateHoleKind::Slot { position: node_count };
+                        hole.path.truncate(depth);
+                    }
+                    hole.values.push(value);
+                    continue;
+                }
+            }
+            previous = Some(self.holes.len());
+            let hole = if needs_slot {
+                if slot_position.is_some() {
+                    return None;
+                }
+                slot_position = Some(node_count);
+                let kind = TemplateHoleKind::Slot { position: node_count };
+                self.hole(value, path.clone(), kind, tag)
+            } else if places.len() == 1 {
+                self.hole(value, path.clone(), TemplateHoleKind::TextContent, tag)
+            } else {
+                let mut path = path.clone();
+                path.push(TemplatePathStep { position: node_count, node_count: None });
+                node_count += 1;
+                self.hole(value, path, TemplateHoleKind::TextNode, tag)
+            };
+            children.push(TemplateChild::Value(hole));
         }
         // Only known now that all of them were visited.
         for hole in &mut self.holes[first_hole..] {
-            if let Some(step) = hole.path.get_mut(depth) {
-                step.node_count = node_count;
+            let Some(step) = hole.path.get_mut(depth) else { continue };
+            match slot_position {
+                None => step.node_count = Some(node_count),
+                Some(slot) if step.position >= slot => step.position -= node_count,
+                Some(_) => {}
             }
         }
         Some(children)
+    }
+
+    /// Returns `None` if it isn't an element, or if it can't be a part of this template.
+    fn nested_element(
+        &mut self,
+        place: &Place,
+        path: &mut Vec<TemplatePathStep>,
+    ) -> Option<TemplateElement<'a>> {
+        let instr = *self.values.instructions.get(&place.identifier)?;
+        if !self.values.is_used_once(place.identifier) || self.unsupported.contains(&instr) {
+            return None;
+        }
+        let hole_count = self.holes.len();
+        let element = self.element(instr, path, None);
+        if element.is_none() {
+            self.holes.truncate(hole_count);
+        }
+        element
     }
 
     fn hole(
@@ -499,7 +556,7 @@ impl<'a> TemplateBuilder<'_, 'a> {
         kind: TemplateHoleKind<'a>,
         tag: Ident<'a>,
     ) -> TemplateValue<'a> {
-        self.holes.push(PendingHole { value, path, kind, tag });
+        self.holes.push(PendingHole { values: vec![value], path, kind, tag });
         TemplateValue::Hole(self.holes.len() - 1)
     }
 
@@ -516,14 +573,29 @@ impl<'a> TemplateBuilder<'_, 'a> {
         }
     }
 
-    /// Whether this can be an element or a list. The runtime would turn the template back
-    /// into elements every time, which is slower than having no template.
-    fn is_never_text(&self, id: IdentifierId) -> bool {
+    fn loads_property(&self, id: IdentifierId, names: &[&str]) -> bool {
+        self.values.instructions.get(&id).is_some_and(|instr| {
+            matches!(
+                &self.func.instructions[instr.index()].value,
+                InstructionValue::PropertyLoad { property, .. }
+                    if names.iter().any(|name| property.is_string(name))
+            )
+        })
+    }
+
+    /// Whether this can be an element or a list. The runtime would turn a template that has
+    /// it as a text back into elements every time.
+    fn needs_slot(&self, id: IdentifierId) -> bool {
         let mut pending = vec![id];
         let mut seen = FxHashSet::default();
         while let Some(id) = pending.pop() {
             if !seen.insert(id) {
                 continue;
+            }
+            // Nothing is known about what a component gets, but these are rarely a text.
+            if matches!(self.env.identifiers[id].name, Some(IdentifierName::Named(name)) if name == "children")
+            {
+                return true;
             }
             if let Type::Object { shape_id: Some(shape) } =
                 &self.env.types[self.env.identifiers[id].type_]
@@ -541,8 +613,27 @@ impl<'a> TemplateBuilder<'_, 'a> {
             {
                 return true;
             }
+            if self.loads_property(id, &["children"]) {
+                return true;
+            }
+            // The type of a list that comes from a prop isn't known.
+            if let Some(instr) = self.values.instructions.get(&id)
+                && let InstructionValue::MethodCall { property, .. } =
+                    &self.func.instructions[instr.index()].value
+                && self.loads_property(property.identifier, &["map", "flatMap"])
+            {
+                return true;
+            }
             pending.extend(self.values.sources(self.func, id));
         }
         false
+    }
+}
+
+fn creates_node(value: PrimitiveValue<'_>) -> bool {
+    match value {
+        PrimitiveValue::Null | PrimitiveValue::Undefined | PrimitiveValue::Boolean(_) => false,
+        PrimitiveValue::String(text) => text.as_str() != Some(""),
+        PrimitiveValue::Number(_) | PrimitiveValue::BigInt { .. } => true,
     }
 }

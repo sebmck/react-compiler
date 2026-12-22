@@ -1,0 +1,361 @@
+---
+source: crates/oxc_react_compiler/tests/snapshot.rs
+input_file: crates/oxc_react_compiler/fixtures/element-templates/slots.jsx
+---
+import { c as _c } from "react/compiler-runtime";
+import { createTemplate } from "react/jsx-runtime";
+const _template2 = /* @__PURE__ */ createTemplate("section", (v, k) => <section key={k}><h1>{v[0]}</h1><ul className={v[1]}>{v[2]}</ul></section>, [
+	[
+		[0, 2],
+		0,
+		"h1",
+		""
+	],
+	[
+		[1, 2],
+		2,
+		"ul",
+		"className"
+	],
+	[
+		[1, 2],
+		4,
+		"ul",
+		0
+	]
+]);
+const _template = /* @__PURE__ */ createTemplate("li", (v, k) => <li key={k}><span>{v[0]}</span></li>, [[
+	[0, 1],
+	4,
+	"span",
+	0
+]]);
+const _template3 = /* @__PURE__ */ createTemplate("p", (v, k) => <p key={k}><i>{v[0]}</i></p>, [[
+	[0, 1],
+	0,
+	"i",
+	""
+]]);
+const _template4 = /* @__PURE__ */ createTemplate("div", (v, k) => <div key={k}>Hello <b>{v[0]}</b>{v[1]}<i title={v[2]}>{v[3]}</i>{null}<u>{v[4]}<s>{v[5]}</s>{v[6]}</u></div>, [
+	[
+		[1, 0],
+		0,
+		"b",
+		""
+	],
+	[
+		[],
+		4,
+		"div",
+		2
+	],
+	[
+		[-2, 0],
+		2,
+		"i",
+		"title"
+	],
+	[
+		[-2, 0],
+		0,
+		"i",
+		""
+	],
+	[
+		[-1, 0],
+		4,
+		"u",
+		0
+	],
+	[
+		[
+			-1,
+			0,
+			-2,
+			0
+		],
+		0,
+		"s",
+		""
+	],
+	[
+		[
+			-1,
+			0,
+			-1,
+			0
+		],
+		1,
+		"u",
+		""
+	]
+]);
+const _template5 = /* @__PURE__ */ createTemplate("p", (v, k) => <p key={k}><b>{v[0]}{null}</b><i><u>{v[1]}</u>{v[2]}</i></p>, [
+	[
+		[0, 2],
+		4,
+		"b",
+		0
+	],
+	[
+		[
+			1,
+			2,
+			0,
+			0
+		],
+		0,
+		"u",
+		""
+	],
+	[
+		[1, 2],
+		4,
+		"i",
+		1
+	]
+]);
+const _template6 = /* @__PURE__ */ createTemplate("div", (v, k) => <div key={k}><h1>{v[0]}</h1>{v[1]}<h2>{v[2]}</h2></div>, [
+	[
+		[0, 0],
+		0,
+		"h1",
+		""
+	],
+	[
+		[],
+		4,
+		"div",
+		1
+	],
+	[
+		[-1, 0],
+		0,
+		"h2",
+		""
+	]
+]);
+// @enableElementTemplates
+function Avatar(t0) {
+	const $ = _c(2);
+	const { name } = t0;
+	let t1;
+	if ($[0] !== name) {
+		t1 = <img alt={name} />;
+		$[0] = name;
+		$[1] = t1;
+	} else {
+		t1 = $[1];
+	}
+	return t1;
+}
+function OnlyChild(t0) {
+	const $ = _c(5);
+	const { items, title } = t0;
+	let t1;
+	if ($[0] !== items) {
+		t1 = items.map(_temp);
+		$[0] = items;
+		$[1] = t1;
+	} else {
+		t1 = $[1];
+	}
+	let t2;
+	if ($[2] !== t1 || $[3] !== title) {
+		t2 = _template2(undefined, [
+			title,
+			title,
+			t1
+		]);
+		$[2] = t1;
+		$[3] = title;
+		$[4] = t2;
+	} else {
+		t2 = $[4];
+	}
+	return t2;
+}
+function _temp(item) {
+	return _template(item, [<Avatar name={item} />]);
+}
+function BetweenNodes(t0) {
+	const $ = _c(7);
+	const { name, isOpen, children } = t0;
+	let t1;
+	if ($[0] !== isOpen || $[1] !== name) {
+		t1 = isOpen && _template3(undefined, [name]);
+		$[0] = isOpen;
+		$[1] = name;
+		$[2] = t1;
+	} else {
+		t1 = $[2];
+	}
+	let t2;
+	if ($[3] !== children || $[4] !== name || $[5] !== t1) {
+		t2 = _template4(undefined, [
+			name,
+			t1,
+			name,
+			name,
+			children,
+			name,
+			name
+		]);
+		$[3] = children;
+		$[4] = name;
+		$[5] = t1;
+		$[6] = t2;
+	} else {
+		t2 = $[6];
+	}
+	return t2;
+}
+// Text next to a slot is a part of it.
+function NextToText(t0) {
+	const $ = _c(8);
+	const { name } = t0;
+	let t1;
+	if ($[0] !== name) {
+		t1 = <Avatar name={name} />;
+		$[0] = name;
+		$[1] = t1;
+	} else {
+		t1 = $[1];
+	}
+	let t2;
+	if ($[2] !== name) {
+		t2 = <Avatar name={name} />;
+		$[2] = name;
+		$[3] = t2;
+	} else {
+		t2 = $[3];
+	}
+	let t3;
+	if ($[4] !== name || $[5] !== t1 || $[6] !== t2) {
+		t3 = _template5(undefined, [
+			<>{name}{t1}{name}</>,
+			name,
+			<>{name}{t2}</>
+		]);
+		$[4] = name;
+		$[5] = t1;
+		$[6] = t2;
+		$[7] = t3;
+	} else {
+		t3 = $[7];
+	}
+	return t3;
+}
+// An element can have one slot, so the one with two is a slot itself.
+function TwoSlots(t0) {
+	const $ = _c(5);
+	const { name } = t0;
+	let t1;
+	if ($[0] !== name) {
+		t1 = <p><Avatar name={name} /><b>{name}</b><Avatar name={name} /></p>;
+		$[0] = name;
+		$[1] = t1;
+	} else {
+		t1 = $[1];
+	}
+	let t2;
+	if ($[2] !== name || $[3] !== t1) {
+		t2 = _template6(undefined, [
+			name,
+			t1,
+			name
+		]);
+		$[2] = name;
+		$[3] = t1;
+		$[4] = t2;
+	} else {
+		t2 = $[4];
+	}
+	return t2;
+}
+function All(t0) {
+	const $ = _c(17);
+	const { name, items, isOpen } = t0;
+	let t1;
+	if ($[0] !== items || $[1] !== name) {
+		t1 = <OnlyChild items={items} title={name} />;
+		$[0] = items;
+		$[1] = name;
+		$[2] = t1;
+	} else {
+		t1 = $[2];
+	}
+	let t2;
+	if ($[3] !== isOpen) {
+		t2 = isOpen ? "text" : <Avatar name="child" />;
+		$[3] = isOpen;
+		$[4] = t2;
+	} else {
+		t2 = $[4];
+	}
+	let t3;
+	if ($[5] !== isOpen || $[6] !== name || $[7] !== t2) {
+		t3 = <BetweenNodes name={name} isOpen={isOpen}>{t2}</BetweenNodes>;
+		$[5] = isOpen;
+		$[6] = name;
+		$[7] = t2;
+		$[8] = t3;
+	} else {
+		t3 = $[8];
+	}
+	let t4;
+	let t5;
+	if ($[9] !== name) {
+		t4 = <NextToText name={name} />;
+		t5 = <TwoSlots name={name} />;
+		$[9] = name;
+		$[10] = t4;
+		$[11] = t5;
+	} else {
+		t4 = $[10];
+		t5 = $[11];
+	}
+	let t6;
+	if ($[12] !== t1 || $[13] !== t3 || $[14] !== t4 || $[15] !== t5) {
+		t6 = <>{t1}{t3}{t4}{t5}</>;
+		$[12] = t1;
+		$[13] = t3;
+		$[14] = t4;
+		$[15] = t5;
+		$[16] = t6;
+	} else {
+		t6 = $[16];
+	}
+	return t6;
+}
+const first = {
+	name: "Sam",
+	items: ["a", "b"],
+	isOpen: true
+};
+export const FIXTURE_ENTRYPOINT = {
+	fn: All,
+	params: [first],
+	sequentialRenders: [
+		first,
+		{
+			...first,
+			isOpen: false
+		},
+		{
+			...first,
+			name: "Kim",
+			items: []
+		},
+		{
+			...first,
+			name: "",
+			items: [
+				"b",
+				"c",
+				"a"
+			]
+		},
+		first
+	]
+};

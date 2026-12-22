@@ -3,8 +3,20 @@ source: crates/oxc_react_compiler/tests/snapshot.rs
 input_file: crates/oxc_react_compiler/fixtures/element-templates/unsupported-elements.jsx
 ---
 import { c as _c } from "react/compiler-runtime";
+import { createTemplate } from "react/jsx-runtime";
 // @enableElementTemplates
 import { useRef } from "react";
+const _template = /* @__PURE__ */ createTemplate("div", (v, k) => <div key={k}><i>{v[0]}</i>{v[1]}</div>, [[
+	[0, 0],
+	0,
+	"i",
+	""
+], [
+	[],
+	4,
+	"div",
+	1
+]]);
 function WithRef() {
 	const $ = _c(1);
 	const ref = useRef(null);
@@ -143,35 +155,27 @@ function WithOneElement(t0) {
 	return t1;
 }
 function WithElementAsValue(t0) {
-	const $ = _c(8);
+	const $ = _c(6);
 	const { name, isBold } = t0;
 	let t1;
-	if ($[0] !== name) {
-		t1 = <i>{name}</i>;
-		$[0] = name;
-		$[1] = t1;
+	if ($[0] !== isBold || $[1] !== name) {
+		t1 = isBold ? <b>{name}</b> : null;
+		$[0] = isBold;
+		$[1] = name;
+		$[2] = t1;
 	} else {
-		t1 = $[1];
+		t1 = $[2];
 	}
 	let t2;
-	if ($[2] !== isBold || $[3] !== name) {
-		t2 = isBold ? <b>{name}</b> : null;
-		$[2] = isBold;
+	if ($[3] !== name || $[4] !== t1) {
+		t2 = _template(undefined, [name, t1]);
 		$[3] = name;
-		$[4] = t2;
+		$[4] = t1;
+		$[5] = t2;
 	} else {
-		t2 = $[4];
+		t2 = $[5];
 	}
-	let t3;
-	if ($[5] !== t1 || $[6] !== t2) {
-		t3 = <div>{t1}{t2}</div>;
-		$[5] = t1;
-		$[6] = t2;
-		$[7] = t3;
-	} else {
-		t3 = $[7];
-	}
-	return t3;
+	return t2;
 }
 function WithDuplicateAttribute(t0) {
 	const $ = _c(3);
