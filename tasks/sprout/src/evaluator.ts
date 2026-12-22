@@ -32,7 +32,7 @@ const require = (name: string): unknown => {
       return { __esModule: true, default: useEffectWrapper };
     case "react-compiler-runtime":
       return compilerRuntime;
-    case "react/jsx-runtime":
+    case "react/compiler-runtime":
       return { ...(nodeRequire(name) as object), createTemplate };
     default:
       return nodeRequire(name);

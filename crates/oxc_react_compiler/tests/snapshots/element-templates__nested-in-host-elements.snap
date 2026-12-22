@@ -2,8 +2,7 @@
 source: crates/oxc_react_compiler/tests/snapshot.rs
 input_file: crates/oxc_react_compiler/fixtures/element-templates/nested-in-host-elements.jsx
 ---
-import { c as _c } from "react/compiler-runtime";
-import { createTemplate } from "react/jsx-runtime";
+import { c as _c, createTemplate } from "react/compiler-runtime";
 const _template2 = /* @__PURE__ */ createTemplate("header", (v, k) => <header title={v[0]} key={k}><h1>{v[1]}</h1><small>static</small></header>, [[
 	[],
 	2,

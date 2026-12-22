@@ -213,7 +213,7 @@ an array of filename substrings instead.
 ### Element templates
 
 `environment.enableElementTemplates` is experimental and off by default. It needs a
-React build that exports `createTemplate` from `react/jsx-runtime`, which no released
+React build that exports `createTemplate` from `react/compiler-runtime`, which no released
 version does.
 
 It splits host elements into a template that's created once, and the values that can
@@ -230,7 +230,7 @@ function Row({ id, name }) {
 ```
 
 ```jsx
-import { createTemplate } from "react/jsx-runtime";
+import { createTemplate } from "react/compiler-runtime";
 
 const _template = createTemplate(
   "li",

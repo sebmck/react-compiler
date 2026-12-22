@@ -23,8 +23,8 @@ use crate::react_compiler_hir::element_template::{
     ElementTemplate, TemplateChild, TemplateElement, TemplateHole, TemplateHoleKind, TemplateValue,
 };
 
-/// The function of the runtime, and where it's from.
-pub const CREATE_TEMPLATE_MODULE: &str = "react/jsx-runtime";
+/// The function of the runtime. It's in the same module as the memo cache, so that only
+/// apps with compiled code load it.
 pub const CREATE_TEMPLATE_NAME: &str = "createTemplate";
 
 /// The parameters of the function that creates the normal element. Nothing else is in

@@ -26,7 +26,7 @@ use crate::react_compiler_hir::element_template::ElementTemplate;
 use crate::react_compiler_hir::environment::CompiledEnvironmentTemplate;
 use crate::react_compiler_lowering::FunctionNode;
 use crate::react_compiler_reactive_scopes::codegen_element_template::{
-    CREATE_TEMPLATE_MODULE, CREATE_TEMPLATE_NAME, ox_codegen_template_declaration,
+    CREATE_TEMPLATE_NAME, ox_codegen_template_declaration,
 };
 use crate::scope::ScopeResolver;
 use oxc_allocator::{Allocator, ArenaBox, ArenaVec, CloneIn, GetAddress, GetAllocator};
@@ -3168,8 +3168,8 @@ fn ox_add_templates_to_program<'a>(
     templates: &[&'a ElementTemplate<'a>],
     context: &mut ProgramContext<'a>,
 ) {
-    let create_template =
-        context.add_import_specifier(CREATE_TEMPLATE_MODULE, CREATE_TEMPLATE_NAME, None).name;
+    let module = context.react_runtime_module.clone();
+    let create_template = context.add_import_specifier(&module, CREATE_TEMPLATE_NAME, None).name;
     let import_count = program
         .body
         .iter()
