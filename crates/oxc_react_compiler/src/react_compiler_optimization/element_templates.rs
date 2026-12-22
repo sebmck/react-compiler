@@ -440,7 +440,8 @@ impl<'a> TemplateBuilder<'_, 'a> {
         })
     }
 
-    /// Returns `None` if more than one slot would be needed.
+    /// Returns `None` if more than one slot would be needed, or if one could change what
+    /// happens to elements with a key.
     fn children(
         &mut self,
         places: &[Place],
@@ -519,6 +520,9 @@ impl<'a> TemplateBuilder<'_, 'a> {
             };
             children.push(TemplateChild::Value(hole));
         }
+        if self.can_move_into_fragment(first_hole, depth) {
+            return None;
+        }
         // Only known now that all of them were visited.
         for hole in &mut self.holes[first_hole..] {
             let Some(step) = hole.path.get_mut(depth) else { continue };
@@ -529,6 +533,27 @@ impl<'a> TemplateBuilder<'_, 'a> {
             }
         }
         Some(children)
+    }
+
+    /// Values that share a slot get a fragment, which is a list of its own for React. If
+    /// another child could be an element, it could move there with its key, and would lose
+    /// its state.
+    fn can_move_into_fragment(&self, first_hole: usize, depth: usize) -> bool {
+        let children = || self.holes[first_hole..].iter();
+        children().any(|hole| {
+            matches!(hole.kind, TemplateHoleKind::Slot { .. })
+                && hole.path.len() == depth
+                && hole.values.len() > 1
+        }) && children().any(|hole| {
+            matches!(hole.kind, TemplateHoleKind::TextNode)
+                && hole.path.len() == depth + 1
+                && !hole.values.iter().all(|value| self.is_primitive(value))
+        })
+    }
+
+    fn is_primitive(&self, value: &JsxAttribute<'a>) -> bool {
+        let JsxAttribute::Attribute { place, .. } = value else { return false };
+        matches!(self.env.types[self.env.identifiers[place.identifier].type_], Type::Primitive)
     }
 
     /// Returns `None` if it isn't an element, or if it can't be a part of this template.
